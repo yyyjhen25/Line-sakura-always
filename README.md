@@ -19,14 +19,6 @@
 
 設定傳遞方式：設定 App 把值存在自己的 SharedPreferences，透過唯讀 ContentProvider 提供給 LINE 程序內的覆蓋層，每次進入聊天室時讀取；同時用廣播即時推送，並在 Provider 無法被 LINE 解析時（Android 套件可見性限制）改走廣播請求／回覆，LINE 端會把最後一次收到的設定快取起來。
 
-## 為什麼不直接改 Knot？
-
-先做成獨立小模組，原因很簡單：
-
-- 不動 Knot 既有功能，測試失敗也只影響飄落效果。
-- 不依賴 LINE 櫻花季的遠端設定或日期判斷。
-- 確認效果、效能與相容性後，再把 `SakuraView` 與 Hook 移植進 Knot，變成正式設定項目。
-
 ## 實作方式
 
 - 使用 libxposed API 102。
