@@ -2,6 +2,10 @@
 
 讓 Android 版 LINE 聊天室整年飄櫻花、雪花、楓葉或雨滴的獨立 Xposed 模組。0.1.1 已在 NPatch 非 Root 環境實機測試成功。
 
+<img src="docs/screenshot.jpg" alt="LINE 聊天室飄櫻花實機效果" width="320">
+
+*實機效果（截圖已裁切並去除個人資訊）*
+
 ## 設定
 
 打開 **Sakura Always** App 即可調整，附即時預覽：
