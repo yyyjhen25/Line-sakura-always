@@ -1,0 +1,12 @@
+# Signing keys must never be committed
+signing/
+*.keystore
+*.jks
+
+# Build outputs and release binaries
+build/
+.gradle/
+*.apk
+*.idsig
+*.zip
+local.properties
