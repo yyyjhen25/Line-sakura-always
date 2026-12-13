@@ -1,67 +1,107 @@
 # Sakura Always
 
-讓 Android 版 LINE 聊天室整年飄櫻花、雪花、楓葉或雨滴的獨立 Xposed 模組。0.1.1 已在 NPatch 非 Root 環境實機測試成功。
+讓 Android 版 LINE 整年飄櫻花的獨立 Xposed 模組，1.0 起不只是櫻花：
+自訂聊天室分類、iOS 風格動畫與右滑返回、AI 翻譯、Material You 取色，
+都裝在一個約 170KB 的小模組裡。
 
 <img src="docs/screenshot.jpg" alt="LINE 聊天室飄櫻花實機效果" width="320">
 
 *實機效果（截圖已裁切並去除個人資訊）*
 
-## 設定
+## 功能
 
-打開 **Sakura Always** App 即可調整，附即時預覽：
+### 飄落效果
+- 十種效果，各有自己的物理：櫻花、雪花、楓葉、雨絲（細長快速，不是 Q 版大水滴）、
+  愛心（緩降旋轉）、星星（閃爍緩降）、泡泡（上浮搖擺）、螢火蟲（自由飛舞忽明忽暗）、
+  銀杏（翻轉飄落）、紙片（快速翻散），或關閉。
+- 大小 50–200%、速度 30–250%、密度 20–250%，設定 App 即時預覽。
+- 每個頁面單獨開關：聊天室／聊天列表／主頁／逛逛・VOOM／TODAY／錢包／其他頁面。
+- 季節預設一鍵套用（春櫻／夏夜螢火／秋楓／冬雪）。
 
-- **飄落效果**：櫻花 🌸、雪花 ❄️、楓葉 🍁、雨滴 🌧️，或關閉。
-- **大小**：50%–200%。
-- **速度**：30%–250%。
-- **密度**：20%–250%。
+### 聊天室自訂分類
+- 真正併入 LINE Labs 原生聊天室分類列：自訂分類（家人／工作／朋友／重要，
+  可新增／改名／刪除，上限 50 個）由 LINE 原生渲染與篩選，不是懸浮按鈕。
+- 同一個聊天可同時屬於多個分類；群組、多人聊天、官方帳號都能指派。
+- 「未讀」動態分類自動收集所有未讀聊天（含群組），可開關。
+- 分類管理在 LINE 內就能做（分類列「✎ 編輯」），與設定 App 雙向同步，
+  以最後編輯者為準。
+- 需開啟 LINE Labs「聊天室分類」；未開啟或 LINE 更新導致內部結構不符時，
+  自動退回懸浮分類列，功能照常可用。
 
-雨滴刻意畫成細長、快速、微微傾斜的雨絲，不是大顆 Q 版水滴。設定會自動儲存，回到 LINE 聊天室就套用；LINE 正在執行時也會即時更新。
+### 動畫
+- iOS 風格轉場（系統視窗動畫）、全域動畫速度 0–200%、分類切換滑動。
+- Telegram 式右滑返回：聊天室任意位置往右拖，底下揭示真實聊天列表
+  （透明視窗，iOS 同款手感），拖不夠彈回；失敗時自動退回快照揭示。
+- 訊息彈跳、貼圖速度、底部導航彈跳為實驗性盡力而為。
 
-設定傳遞方式：設定 App 把值存在自己的 SharedPreferences，透過唯讀 ContentProvider 提供給 LINE 程序內的覆蓋層，每次進入聊天室時讀取；同時用廣播即時推送，並在 Provider 無法被 LINE 解析時（Android 套件可見性限制）改走廣播請求／回覆，LINE 端會把最後一次收到的設定快取起來。
+### AI 翻譯
+- 長按對方訊息，譯文直接併入訊息泡泡下方顯示（不跳對話框），
+  點按複製譯文、長按複製原文。
+- 輸入框打中文，點 🌐 翻成通順英文取代草稿，可復原原文。
+- 雙向目標語言分開設定：對方訊息→繁體中文、我的輸入→English（各可選繁中／英／日）。
+- 引擎二選一：免費 Google Translate（免金鑰）或自訂 OpenAI 相容 LLM API。
+  只有你點翻譯的文字會送出；API key 只存在設定 App 私有空間，不進紀錄與診斷。
 
-## 實作方式
+### 設定 App
+- 櫻花月夜介面：Liquid Glass 懸浮標籤列、按下彈簧動畫、深色模式。
+- Material You 取色開關：開啟後設定 App 與 LINE 內對話框跟隨系統配色。
+- 設定匯出／匯入備份（分類＋設定 JSON，不含 API key）、檢查更新、
+  探測與診斷（崩潰報告只含堆疊，不含聊天內容）。
 
-- 使用 libxposed API 102。
-- 只作用於 LINE 主程序 `jp.naver.line.android`。
-- Hook `Activity.onResume()` / `onPause()`，辨識 `ChatHistoryActivity`。
-- 在聊天室視窗加入透明、不可觸控的覆蓋層（`SakuraView`）。
-- 離開聊天室、切到背景或 View 被移除時停止動畫。
+## 安裝
 
-## 安裝測試
+需要支援 libxposed API 101/102 的環境。只作用於 LINE 主程序
+`jp.naver.line.android`。
 
-### NPatch 非 Root（Local 模式）
-
-1. 安裝 Sakura Always APK（新版可直接覆蓋舊版，簽章相同）。
-2. 在 NPatch 管理器啟用 **Sakura Always**，並把 **LINE** 加入作用域。
-3. 強制停止 LINE，再重新開啟。
-4. 進入任一聊天室，應該會看到選定的效果持續飄落。
-
-Local 模式更換或新增模組通常不需要重新修補 LINE。
-
-### NPatch 非 Root（Integrated／Knot 打包模式）
-
+### NPatch 非 Root（Integrated／Knot 打包模式，作者使用方式）
 1. **先備份 LINE 聊天記錄。**
-2. 先安裝 Sakura Always APK，讓 NPatch 能選到這個模組。
-3. 重新打包 LINE 時，同時嵌入 **Knot** 與 **Sakura Always**。
-4. 保持「強制啟用 MicroG 支援」開啟，再完成打包與安裝。
-5. 登入並還原聊天記錄後，進入任一聊天室測試。
+2. 安裝 Sakura Always APK。
+3. NPatch 重新打包 LINE 時同時嵌入 **Knot** 與 **Sakura Always**，
+   保持「強制啟用 MicroG 支援」開啟。
+4. **每次打包的 keystore 選項保持相同**，簽名一致才能覆蓋安裝保留資料；
+   換 keystore 或裝回原廠 LINE 會因簽名不同被拒，需先移除舊版（資料會消失）。
+5. 登入還原後，開啟 LINE Labs「聊天室分類」啟用原生分類。
 
-Integrated 模式的模組在打包時就固定，新增或更新模組需要重新打包；只改設定（效果／大小／速度／密度）不用。
+### NPatch Local 模式
+安裝模組後在 NPatch 管理器啟用、LINE 加入作用域，強制停止並重開 LINE。
+更換模組通常不需要重新修補 LINE。
 
-### Root 環境
+### Root（Vector / LSPosed）
+啟用 Sakura Always，作用域只勾 LINE，強制停止並重開 LINE。
 
-在 Vector / LSPosed 啟用 Sakura Always，作用域只勾選 LINE，強制停止並重開 LINE。
+更新模組：新版 APK 簽章相同可直接覆蓋安裝設定 App；
+Integrated 模式下 LINE 內嵌的模組需重新打包才會更新，只改設定不用。
 
-## 建置
+## 隱私
 
-`./build-manual.sh` 會用本機 JDK 17 與 Android SDK 手工建置並簽章，產出 `SakuraAlways-<version>-npatch.apk`。簽章 keystore 放在本機 `signing/` 目錄、不進版控，確保新版能覆蓋安裝舊版；第一次建置時若不存在會自動產生，之後請保留同一把，換簽章就無法覆蓋安裝。
+- 分類與設定存在本機；聊天清單（id／名稱／類型）只在本機模組與設定 App 間傳遞。
+- 探測與診斷只收集類別名、欄位名與崩潰堆疊，不讀訊息內容；
+  設定 provider 只允許 LINE 與本 App 查詢。
+- AI 翻譯只有你主動點翻譯的文字會送到翻譯服務（Google 或你填的 LLM API）。
+- 檢查更新只查詢 GitHub Releases，不送出任何資料。
 
 ## 已知限制
 
-- 效果覆蓋在聊天內容上方，但不攔截觸控。
-- 若 LINE 未來更換聊天室 Activity 名稱，需要更新辨識規則；Logcat 會以 `SakuraAlways` 標籤印出目前 Activity 名稱，方便除錯。
-- 需要支援 libxposed API 101/102 的框架；舊版 Xposed API 82/93 模組環境不能直接使用。
+- 原生分類合併依賴 LINE 26.19.2 內部結構；LINE 更新後若形狀驗證不符，
+  自動退回懸浮分類列（飄落與其他功能不受影響）。
+- 全域動畫速度不影響 Compose 內部動畫；訊息／貼圖／導航動畫為實驗性。
+- Android 無公開 backdrop blur，Liquid Glass 為半透明＋高光近似，不會真折射。
+- 翻譯文字抓取依賴畫面 semantics；貼圖／圖片／語音訊息無法翻譯。
+- 與 Knot 共存時，兩邊動畫功能同時開啟可能疊加，建議只開一邊。
+
+## 建置
+
+`./build-manual.sh` 以本機 JDK 17 與 Android SDK 建置簽章，
+產出 `SakuraAlways-<version>-npatch.apk`。簽章 keystore 在本機 `signing/`
+目錄、不進版控；請保留同一把，換簽章就無法覆蓋安裝。
+
+## 致謝
+
+分類與動畫的 hook 思路受 Knot 啟發，程式碼為獨立實作，未複製 Knot 原始碼。
+介面光學原則參考 deepika-builds/liquid-glass（MIT）。
 
 ## 免責聲明
 
-本專案為個人學習與自用工具，與 LINE Corporation 無關，也未經其背書。使用 Xposed／NPatch 修改 App 可能違反服務條款或造成帳號風險，請自行評估並備份聊天記錄。
+本專案為個人學習與自用工具，與 LINE Corporation 無關，也未經其背書。
+使用 Xposed／NPatch 修改 App 可能違反服務條款或造成帳號風險，
+請自行評估並備份聊天記錄。

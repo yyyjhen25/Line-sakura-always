@@ -10,7 +10,9 @@ export PATH="$JAVA_HOME/bin:$PATH"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
 BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
 BUILD="$ROOT/build/manual"
-OUT="$ROOT/SakuraAlways-0.2.0-npatch.apk"
+VERSION_NAME="${VERSION_NAME:-1.0.0}"
+VERSION_CODE="${VERSION_CODE:-36}"
+OUT="$ROOT/SakuraAlways-$VERSION_NAME-npatch.apk"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/classes" "$BUILD/dex" "$BUILD/api"
@@ -48,8 +50,8 @@ sed 's/<manifest /<manifest package="tw.yuzhen.sakuraalways" /' \
   "$BUILD/compiled-res.zip" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 3 \
-  --version-name 0.2.0 \
+  --version-code "$VERSION_CODE" \
+  --version-name "$VERSION_NAME" \
   -o "$BUILD/unsigned.apk"
 
 python3 - "$BUILD/unsigned.apk" "$BUILD/dex/classes.dex" "$ROOT/app/src/main/resources" <<'PY'

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 檢查更新查詢 GitHub Releases（設定 App 本身；LINE 內翻譯用 LINE 的網路） -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <queries>
         <package android:name="jp.naver.line.android" />
     </queries>
@@ -8,9 +11,10 @@
     <application
         android:allowBackup="false"
         android:description="@string/module_description"
-        android:icon="@android:drawable/ic_dialog_info"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".MainActivity"
@@ -31,6 +35,31 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="tw.yuzhen.sakuraalways.REQUEST_SETTINGS" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ChatListReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="tw.yuzhen.sakuraalways.CHAT_LIST" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ProbeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="tw.yuzhen.sakuraalways.PROBE_RESULT" />
+                <action android:name="tw.yuzhen.sakuraalways.DIAGNOSTICS" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".CategoriesReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="tw.yuzhen.sakuraalways.CATEGORIES_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

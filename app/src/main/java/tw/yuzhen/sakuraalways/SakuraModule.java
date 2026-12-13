@@ -34,19 +34,85 @@ public final class SakuraModule extends XposedModule {
   private boolean receiverRegistered;
   private long lastSettingsRequestAt;
   private WeakReference<Activity> currentChatActivity = new WeakReference<>(null);
+  private WeakReference<Activity> currentMainActivity = new WeakReference<>(null);
   private WeakReference<SakuraView> currentOverlay = new WeakReference<>(null);
+  private volatile EffectSettings currentSettings;
+  // Rate limits for unauthenticated request broadcasts (see below).
+  private long lastChatListRequestAt;
+  private long lastProbeRequestAt;
 
   private final BroadcastReceiver settingsReceiver =
       new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-          EffectSettings settings = EffectSettings.fromBundle(intent.getExtras());
+          // This receiver is exported inside LINE and broadcasts carry no
+          // verifiable sender, so any app can send these actions. Treat them
+          // as untrusted pings: whitelist actions, rate-limit the expensive
+          // ones, and never take authoritative values from the payload.
+          try {
+          String action = intent.getAction();
+          long now = System.currentTimeMillis();
+          if (Categories.ACTION_REQUEST_CHAT_LIST.equals(action)) {
+            // Legit sender is a manual tap in the settings app; the export
+            // itself only goes to the module app, never to the requester.
+            if (now - lastChatListRequestAt < 10_000L) return;
+            lastChatListRequestAt = now;
+            ChatFolders.requestExport(context);
+            return;
+          }
+          if (NativeProbe.ACTION_REQUEST_PROBE.equals(action)) {
+            // Dex scan is expensive (10-30s); manual-only, at most 1/min.
+            if (now - lastProbeRequestAt < 60_000L) return;
+            lastProbeRequestAt = now;
+            Activity activity = currentMainActivity.get();
+            ClassLoader cl = activity != null
+                ? activity.getClassLoader() : context.getClassLoader();
+            NativeProbe.runAsync(context, cl);
+            return;
+          }
+          if (!EffectSettings.ACTION_SETTINGS_CHANGED.equals(action)) return;
+          // Audit: broadcast is only a ping; authoritative values come from the
+          // caller-checked provider so other apps cannot spoof settings/key.
+          EffectSettings settings = EffectSettings.queryProvider(context);
+          if (settings == null) {
+            // Provider unreachable: bundle fallback (values are size-capped in
+            // EffectSettings), but the LLM endpoint/model are NOT accepted
+            // from an unauthenticated broadcast — a spoofed endpoint would
+            // receive message text on the next explicit translate tap. Keep
+            // the last provider-fetched endpoint/model from the cache; the
+            // API key may ride the bundle (a spoofed key only fails auth at
+            // the trusted endpoint). Tradeoff: a custom endpoint set while
+            // the provider is unreachable takes effect only once the provider
+            // answers again.
+            settings = EffectSettings.fromBundle(intent.getExtras());
+            if (settings != null) {
+              EffectSettings cached = EffectSettings.loadCached(context);
+              settings = settings.withLlmEndpointModel(cached.llmEndpoint, cached.llmModel);
+            }
+          }
           if (settings == null) return;
+          settings = keepNewerCategories(context, settings);
           settings.saveCached(context);
+          currentSettings = settings;
           Log.i(TAG, "Settings received: " + settings.effect);
+          EffectSettings applied = settings;
           Activity activity = currentChatActivity.get();
           if (activity != null && !activity.isFinishing()) {
-            activity.runOnUiThread(() -> attachOverlay(activity, settings));
+            activity.runOnUiThread(() -> {
+              applyChatOverlay(activity, applied);
+              Translate.updateSettings(activity, applied);
+            });
+          }
+          Activity main = currentMainActivity.get();
+          if (main != null && !main.isFinishing()) {
+            main.runOnUiThread(() -> applyMainOverlay(main, applied));
+          }
+          ChatFolders.updateSettings(settings);
+          Animations.updateSettings(settings);
+          } catch (Throwable t) {
+            // Malformed/spoofed broadcast (e.g. unparcelable extras) must
+            // never crash LINE; the next legit ping re-syncs.
+            Log.w(TAG, "settings receiver guard", t);
           }
         }
       };
@@ -70,37 +136,118 @@ public final class SakuraModule extends XposedModule {
           .intercept(
               chain -> {
                 Object result = chain.proceed();
+                try {
                 Object target = chain.getThisObject();
                 if (target instanceof Activity) {
                   Activity activity = (Activity) target;
                   log(Log.INFO, TAG, "Resume " + activity.getClass().getName());
+                  registerSettingsReceiver(activity);
+                  CrashCapture.install(activity);
+                  CrashCapture.flushStoredReport(activity);
+                  NativeFolders.reportStatus(activity);
                   if (isChatActivity(activity)) {
                     currentChatActivity = new WeakReference<>(activity);
-                    registerSettingsReceiver(activity);
-                    attachOverlay(activity, loadSettings(activity));
+                    EffectSettings settings = loadSettings(activity);
+                    currentSettings = settings;
+                    applyChatOverlay(activity, settings);
+                    Translate.attach(activity, settings);
+                  } else {
+                    // Attach to every non-chat-room activity; ChatFolders itself decides
+                    // from on-screen signals whether the chat tab is showing and hides
+                    // its category strip otherwise. It also reports the current page
+                    // (0.8.1 per-page falling toggles).
+                    currentMainActivity = new WeakReference<>(activity);
+                    EffectSettings settings = loadSettings(activity);
+                    currentSettings = settings;
+                    ChatFolders.setPageListener((act, page) -> {
+                      EffectSettings current = currentSettings;
+                      if (current != null && currentMainActivity.get() == act) {
+                        applyMainOverlay(act, current);
+                      }
+                    });
+                    ChatFolders.attach(activity, settings);
+                    if (isTrampoline(activity)) detachOverlay(activity);
+                    else applyMainOverlay(activity, settings);
+                    // 0.9.0 audit: probe is manual-only, no auto dex scan in production.
                   }
                 }
+                } catch (Throwable t) { log(Log.WARN, TAG, "resume hook guard", t); }
                 return result;
               });
 
       hook(onPause)
           .intercept(
               chain -> {
+                try {
                 Object target = chain.getThisObject();
-                if (target instanceof Activity && isChatActivity((Activity) target)) {
-                  detachOverlay((Activity) target);
-                  if (currentChatActivity.get() == target) {
-                    currentChatActivity = new WeakReference<>(null);
+                if (target instanceof Activity) {
+                  Activity activity = (Activity) target;
+                  if (isChatActivity(activity)) {
+                    Translate.detach(activity);
+                    detachOverlay(activity);
+                    if (currentChatActivity.get() == target) {
+                      currentChatActivity = new WeakReference<>(null);
+                    }
+                  } else {
+                    detachOverlay(activity);
+                    ChatFolders.detach(activity);
+                    if (currentMainActivity.get() == target) {
+                      currentMainActivity = new WeakReference<>(null);
+                    }
                   }
                 }
+                } catch (Throwable t) { log(Log.WARN, TAG, "pause hook guard", t); }
                 return chain.proceed();
               });
+
+      // True native merge into LINE Labs chat folders; feature-detected, overlay fallback
+      // in ChatFolders stays in charge whenever this does not match the LINE build.
+      CrashCapture.install(null);
+      NativeFolders.install(this, param.getClassLoader());
+      // 0.6.0 animation settings; defaults are stock LINE, opt-in from the settings app.
+      Animations.install(this, param.getClassLoader());
+      // Settings snapshot arrives via loadSettings()/broadcast on first resume.
 
       installed = true;
       log(Log.INFO, TAG, "Hooks installed");
     } catch (Throwable t) {
       log(Log.ERROR, TAG, "Failed to install hooks", t);
     }
+  }
+
+  /** Chat room overlay follows the 聊天室 page toggle (0.8.1). */
+  private void applyChatOverlay(Activity activity, EffectSettings settings) {
+    if (settings.pageEnabled(EffectSettings.PAGE_CHAT_ROOM)) {
+      attachOverlay(activity, settings);
+    } else {
+      detachOverlay(activity);
+    }
+  }
+
+  /**
+   * Non-chat overlay follows the detected page's toggle. Sub-activities without the
+   * bottom tab bar count as 其他頁面; the main activity waits for page detection
+   * (last known page is kept across resumes, so returning to LINE is instant).
+   */
+  private void applyMainOverlay(Activity activity, EffectSettings settings) {
+    int page;
+    if (activity.getClass().getSimpleName().contains("MainActivity")) {
+      page = ChatFolders.currentPage();
+      if (page == EffectSettings.PAGE_UNKNOWN) {
+        detachOverlay(activity);
+        return;
+      }
+    } else {
+      page = EffectSettings.PAGE_OTHER;
+    }
+    if (settings.pageEnabled(page)) attachOverlay(activity, settings);
+    else detachOverlay(activity);
+  }
+
+  private static boolean isTrampoline(Activity activity) {
+    String name = activity.getClass().getName();
+    return name.contains("LaunchActivity") || name.contains("Trampoline")
+        || name.contains("ProxyActivity") || name.contains("Redirect");
   }
 
   private static boolean isChatActivity(Activity activity) {
@@ -117,11 +264,33 @@ public final class SakuraModule extends XposedModule {
   private EffectSettings loadSettings(Activity activity) {
     EffectSettings fromProvider = EffectSettings.queryProvider(activity);
     if (fromProvider != null) {
+      fromProvider = keepNewerCategories(activity, fromProvider);
       fromProvider.saveCached(activity);
+      Animations.updateSettings(fromProvider);
       return fromProvider;
     }
     requestSettingsBroadcast(activity);
-    return EffectSettings.loadCached(activity);
+    EffectSettings cached = EffectSettings.loadCached(activity);
+    Animations.updateSettings(cached);
+    return cached;
+  }
+
+  /**
+   * A settings broadcast/provider read can carry a category config older than an edit just
+   * made inside LINE (before the settings app received the sync). Keep whichever is newer so
+   * the LINE-side cache is never rolled back.
+   */
+  private EffectSettings keepNewerCategories(Context context, EffectSettings incoming) {
+    try {
+      String cached = EffectSettings.loadCached(context).categoriesJson;
+      String newer = Categories.newerConfigJson(cached, incoming.categoriesJson);
+      if (newer != null && !newer.equals(incoming.categoriesJson)) {
+        return incoming.withCategoriesJson(newer);
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "keepNewerCategories failed", t);
+    }
+    return incoming;
   }
 
   private void requestSettingsBroadcast(Activity activity) {
@@ -143,6 +312,8 @@ public final class SakuraModule extends XposedModule {
     try {
       Context appContext = activity.getApplicationContext();
       IntentFilter filter = new IntentFilter(EffectSettings.ACTION_SETTINGS_CHANGED);
+      filter.addAction(Categories.ACTION_REQUEST_CHAT_LIST);
+      filter.addAction(NativeProbe.ACTION_REQUEST_PROBE);
       if (Build.VERSION.SDK_INT >= 33) {
         appContext.registerReceiver(settingsReceiver, filter, Context.RECEIVER_EXPORTED);
       } else {

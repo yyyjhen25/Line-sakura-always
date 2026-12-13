@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.provider.Settings;
 import android.view.Choreographer;
 import android.view.View;
@@ -12,11 +13,17 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * A touch-through falling-particle overlay: sakura petals, snow, maple leaves or rain.
+ * A touch-through particle overlay. Each effect moves by its own physics, not one shared
+ * fall: sakura/snow/maple drift down, rain streaks fast, hearts (5) sink slowly while
+ * rocking and pulsing, stars (6) twinkle on a slow descent, bubbles (7) rise with a wobble
+ * and vanish at the top, fireflies (8) wander freely in every direction while blinking,
+ * ginkgo leaves (9) flip as they flutter down, and confetti (10) tumbles down fast.
  *
  * <p>Rain is drawn as thin, fast, slightly slanted streaks rather than big cartoon drops, so it
- * reads as real rain over a chat background. Size, speed and density come from {@link
- * EffectSettings} and can change live without restarting the animation.
+ * reads as real rain over a chat background. Size, speed (movement speed) and density come
+ * from {@link EffectSettings} and can change live without restarting the animation. Paints,
+ * shared paths, pooled particles and the scratch rect are reused; the frame loop
+ * allocates nothing and renders at ~30fps (0.9.5).
  */
 public final class SakuraView extends View implements Choreographer.FrameCallback {
 
@@ -28,21 +35,112 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     0xFFD64541, 0xFFE67E22, 0xFFC0392B, 0xFFE9A13B, 0xFFB03A2E, 0xFFD35400
   };
   private static final int[] RAIN_COLORS = {0xFFC7DCEA, 0xFFAFC9D8, 0xFFE6F2F8};
+  private static final int[] HEART_COLORS = {
+    0xFFFF8FAB, 0xFFFFB3C6, 0xFFFF6B8A, 0xFFFFD6E0, 0xFFF2789F
+  };
+  private static final int[] STAR_COLORS = {
+    0xFFFFF3B0, 0xFFFFE08A, 0xFFFFFFFF, 0xFFFFD166, 0xFFFFE9A8
+  };
+  // Iridescent bubble tints; the rim cycles through these as the bubble rises.
+  private static final int[] BUBBLE_COLORS = {
+    0xFFBFE9FF, 0xFFFFC7E3, 0xFFC9F7E3, 0xFFE3D7FF, 0xFFFFF0C2
+  };
+  private static final int[] FIREFLY_COLORS = {0xFFFFE98A, 0xFFFFD94D, 0xFFE8FF9A, 0xFFFFCE54};
+  private static final int[] GINKGO_COLORS = {
+    0xFFF2D16B, 0xFFE9C44A, 0xFFC9D66B, 0xFFF5DE7A, 0xFFA8C256, 0xFFEBCB5A
+  };
+  private static final int[] CONFETTI_COLORS = {
+    0xFFFF6B8A, 0xFF4ECDC4, 0xFFFFD166, 0xFF6C8CFF, 0xFF95D66B, 0xFFC77DFF, 0xFFFF9F45
+  };
 
+  // Unit-shape paths are immutable and drawn under a canvas transform, so one
+  // shared set serves every overlay instance (0.9.5 Path reuse): previously each
+  // SakuraView (one per activity) rebuilt all five paths. drawPath never mutates
+  // the path, so sharing across instances/threads of the UI is safe.
+  private static final Path PETAL_PATH = buildPetalPath();
+  private static final Path MAPLE_PATH = buildMaplePath();
+  private static final Path HEART_PATH = buildHeartPath();
+  private static final Path SPARKLE_PATH = buildSparklePath();
+  private static final Path GINKGO_PATH = buildGinkgoPath();
+  // ~30fps cap for falling effects (0.9.5): particles move slowly, so rendering
+  // at display rate (60-120Hz) mostly redraws near-identical frames full-screen.
+  // 30ms (not 33.3ms) is the threshold so 60/90/120Hz vsyncs all land on a clean
+  // ~33ms cadence instead of occasionally slipping to a 44ms frame on 90Hz.
+  // dt is measured from the last *rendered* frame, so motion speed is unchanged.
+  private static final long MIN_FRAME_INTERVAL_NANOS = 30_000_000L;
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-  private final Path petalPath = buildPetalPath();
-  private final Path maplePath = buildMaplePath();
+  private final RectF scratchRect = new RectF();
+  // Seconds of effect time, advanced by dt * speedScale so pulse/twinkle/blink/flip
+  // rhythms follow the speed setting without phase jumps when the slider moves.
+  private float effectTimeSeconds;
   private final Random random = new Random(20260401L);
   private final List<Particle> particles = new ArrayList<>();
+  // Recycled particles (density shrink / effect switch) reused by newParticle()
+  // instead of allocating; resetParticle() overwrites every field (0.9.5).
+  private final List<Particle> particlePool = new ArrayList<>();
 
   private EffectSettings settings = EffectSettings.defaults();
   private boolean running;
+  // Paused by Animations during screen transitions (0.6.2): particles are a full-screen
+  // redraw every frame and compete with the transition for the frame budget.
+  private static volatile boolean transitionPaused;
+  // 0.6.6: strong registry (not WeakHashMap). The weak set could expunge / miss the
+  // live chat overlay, and INVISIBLE kept its hardware layer composited in AndVM, so
+  // rain kept falling over both swipe-back layers. Instances unregister on detach.
+  private static final java.util.Set<SakuraView> INSTANCES =
+      java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+  private static volatile boolean overlayHidden;
+  private static volatile int lastOverlayHiddenCount;
+  private static volatile int overlayHideCalls;
+
+  static int lastOverlayHiddenCount() { return lastOverlayHiddenCount; }
+  static int overlayHideCalls() { return overlayHideCalls; }
+  static int overlayInstanceCount() { return INSTANCES.size(); }
+
+  static void setTransitionPaused(boolean paused) {
+    transitionPaused = paused;
+    for (SakuraView view : INSTANCES) {
+      if (paused) view.stop();
+      else view.start();
+    }
+  }
+
+  /**
+   * Hides the overlay entirely (0.6.5 swipe-back): pausing alone left the last drawn
+   * particles frozen in the hardware layer, visible over both the sliding chat and the
+   * revealed list snapshot. Restore only re-shows instances whose effect is on.
+   */
+  static int setOverlayHidden(boolean hidden) {
+    overlayHidden = hidden;
+    if (hidden) overlayHideCalls++;
+    int count = 0;
+    for (SakuraView view : INSTANCES) {
+      try {
+        if (hidden) {
+          view.stop();
+          view.setVisibility(GONE);
+          view.setLayerType(LAYER_TYPE_NONE, null);
+          view.invalidate();
+          count++;
+        } else if (!view.settings.isOff()) {
+          view.setLayerType(LAYER_TYPE_HARDWARE, null);
+          view.setVisibility(VISIBLE);
+          view.start();
+          count++;
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+    if (hidden) lastOverlayHiddenCount = count;
+    return count;
+  }
   private long lastFrameNanos;
   private float density;
 
   public SakuraView(Context context) {
     super(context);
+    INSTANCES.add(this);
     density = context.getResources().getDisplayMetrics().density;
     setWillNotDraw(false);
     setLayerType(LAYER_TYPE_HARDWARE, null);
@@ -56,10 +154,19 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     if (newSettings == null) return;
     boolean effectChanged = !settings.effect.equals(newSettings.effect);
     settings = newSettings;
-    if (effectChanged) particles.clear();
+    if (effectChanged) {
+      particlePool.addAll(particles);
+      particles.clear();
+    }
     if (settings.isOff()) {
       stop();
       setVisibility(GONE);
+      return;
+    }
+    if (overlayHidden) {
+      stop();
+      setVisibility(GONE);
+      setLayerType(LAYER_TYPE_NONE, null);
       return;
     }
     setVisibility(VISIBLE);
@@ -73,7 +180,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   }
 
   public void start() {
-    if (running || settings.isOff() || !isAttachedToWindow() || getVisibility() != VISIBLE) return;
+    if (running || transitionPaused || overlayHidden || settings.isOff() || !isAttachedToWindow()
+        || getVisibility() != VISIBLE) return;
     if (animationsDisabled()) return;
     running = true;
     lastFrameNanos = 0L;
@@ -88,6 +196,13 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   @Override
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
+    INSTANCES.add(this);
+    if (overlayHidden) {
+      stop();
+      setVisibility(GONE);
+      setLayerType(LAYER_TYPE_NONE, null);
+      return;
+    }
     adjustParticleCount();
     start();
   }
@@ -95,6 +210,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   @Override
   protected void onDetachedFromWindow() {
     stop();
+    INSTANCES.remove(this);
     super.onDetachedFromWindow();
   }
 
@@ -117,7 +233,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     super.onSizeChanged(width, height, oldWidth, oldHeight);
     if (width <= 0 || height <= 0) return;
     adjustParticleCount();
-    for (Particle particle : particles) {
+    for (int i = 0, n = particles.size(); i < n; i++) {
+      Particle particle = particles.get(i);
       particle.x = clamp(particle.x, -60 * density, width + 60 * density);
       particle.y = clamp(particle.y, -80 * density, height + 80 * density);
     }
@@ -126,12 +243,18 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   @Override
   public void doFrame(long frameTimeNanos) {
     if (!running) return;
-    if (lastFrameNanos != 0L) {
+    // Frame cap (~30fps, see MIN_FRAME_INTERVAL_NANOS): skip vsyncs that arrive
+    // too soon after the last rendered frame without updating lastFrameNanos,
+    // so the next rendered frame's dt covers the whole interval and particle
+    // speed/sway phase are identical to uncapped rendering, just sampled less.
+    if (lastFrameNanos == 0L) {
+      lastFrameNanos = frameTimeNanos;
+    } else if (frameTimeNanos - lastFrameNanos >= MIN_FRAME_INTERVAL_NANOS) {
       float dt = Math.min(0.05f, (frameTimeNanos - lastFrameNanos) / 1_000_000_000f);
+      lastFrameNanos = frameTimeNanos;
       updateParticles(dt, frameTimeNanos / 1_000_000_000f);
       invalidate();
     }
-    lastFrameNanos = frameTimeNanos;
     Choreographer.getInstance().postFrameCallback(this);
   }
 
@@ -142,7 +265,9 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     int targetCount = Math.round(baseCount(width) * settings.densityScale());
     targetCount = Math.max(4, Math.min(340, targetCount));
     while (particles.size() < targetCount) particles.add(newParticle(width, height, true));
-    while (particles.size() > targetCount) particles.remove(particles.size() - 1);
+    while (particles.size() > targetCount) {
+      particlePool.add(particles.remove(particles.size() - 1));
+    }
   }
 
   private int baseCount(int width) {
@@ -153,6 +278,17 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         return clampInt(width / Math.max(1, Math.round(38 * density)), 18, 34);
       case EffectSettings.EFFECT_RAIN:
         return clampInt(width / Math.max(1, Math.round(9 * density)), 80, 140);
+      case EffectSettings.EFFECT_HEART:
+      case EffectSettings.EFFECT_GINKGO:
+        return clampInt(width / Math.max(1, Math.round(34 * density)), 16, 32);
+      case EffectSettings.EFFECT_STAR:
+        return clampInt(width / Math.max(1, Math.round(22 * density)), 24, 48);
+      case EffectSettings.EFFECT_BUBBLE:
+        return clampInt(width / Math.max(1, Math.round(36 * density)), 14, 30);
+      case EffectSettings.EFFECT_FIREFLY:
+        return clampInt(width / Math.max(1, Math.round(44 * density)), 12, 24);
+      case EffectSettings.EFFECT_CONFETTI:
+        return clampInt(width / Math.max(1, Math.round(20 * density)), 30, 60);
       case EffectSettings.EFFECT_SAKURA:
       default:
         return clampInt(width / Math.max(1, Math.round(28 * density)), 28, 56);
@@ -164,22 +300,53 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     int height = getHeight();
     if (width <= 0 || height <= 0) return;
     float speedScale = settings.speedScale();
+    effectTimeSeconds += dt * speedScale;
     boolean rain = EffectSettings.EFFECT_RAIN.equals(settings.effect);
+    boolean bubble = EffectSettings.EFFECT_BUBBLE.equals(settings.effect);
+    boolean firefly = EffectSettings.EFFECT_FIREFLY.equals(settings.effect);
+    float sizeScale = settings.sizeScale();
 
-    for (Particle particle : particles) {
+    // Index loop: for-each over ArrayList allocates an Iterator per frame.
+    for (int i = 0, n = particles.size(); i < n; i++) {
+      Particle particle = particles.get(i);
       float fall = particle.fallSpeed * speedScale;
-      particle.y += fall * dt;
-      if (rain) {
-        particle.x += fall * particle.driftRatio * dt;
-      } else {
+      if (firefly) {
+        // Free wander: independent smooth noise on each axis (different frequencies and
+        // phases), so fireflies drift up, down, left and right instead of falling.
+        // fallSpeed is only a faint downward bias so they eventually recycle.
         particle.x +=
-            (float) Math.sin(timeSeconds * particle.swaySpeed + particle.phase)
+            (float) Math.sin(effectTimeSeconds * particle.swaySpeed + particle.phase)
                 * particle.sway
+                * speedScale
                 * dt;
-        particle.rotation += particle.rotationSpeed * dt;
+        particle.y +=
+            ((float) Math.cos(effectTimeSeconds * particle.aux + particle.auxPhase)
+                    * particle.sway
+                    * 0.75f
+                    * speedScale
+                + fall)
+                * dt;
+      } else {
+        // Bubbles carry a negative fallSpeed, so this same step floats them upward.
+        particle.y += fall * dt;
+        if (rain) {
+          particle.x += fall * particle.driftRatio * dt;
+        } else {
+          particle.x +=
+              (float) Math.sin(timeSeconds * particle.swaySpeed + particle.phase)
+                  * particle.sway
+                  * dt;
+          particle.rotation += particle.rotationSpeed * dt;
+        }
       }
-      float extent = particle.size * settings.sizeScale();
-      if (particle.y - extent > height) resetParticle(particle, width, false);
+      // Firefly extent covers the glow halo, not just the core dot.
+      float extent = particle.size * sizeScale * (firefly ? 4f : 1f);
+      if (bubble) {
+        // Reached the top: vanish and respawn below the bottom edge.
+        if (particle.y + extent < 0) resetParticle(particle, width, false);
+      } else if (particle.y - extent > height || (firefly && particle.y + extent < 0)) {
+        resetParticle(particle, width, false);
+      }
       if (particle.x < -70 * density) particle.x = width + 50 * density;
       if (particle.x > width + 70 * density) particle.x = -50 * density;
     }
@@ -189,27 +356,51 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
     if (settings.isOff()) return;
-    for (Particle particle : particles) {
-      switch (settings.effect) {
+    // Hoisted out of the particle loop (0.9.5): effect/sizeScale are frame-constant,
+    // and the index loop avoids the Iterator allocation of for-each over ArrayList.
+    // Together with the reused paints/paths/scratchRect, onDraw allocates nothing.
+    String effect = settings.effect;
+    float sizeScale = settings.sizeScale();
+    for (int i = 0, n = particles.size(); i < n; i++) {
+      Particle particle = particles.get(i);
+      switch (effect) {
         case EffectSettings.EFFECT_SNOW:
-          drawSnow(canvas, particle);
+          drawSnow(canvas, particle, sizeScale);
           break;
         case EffectSettings.EFFECT_MAPLE:
-          drawMaple(canvas, particle);
+          drawMaple(canvas, particle, sizeScale);
           break;
         case EffectSettings.EFFECT_RAIN:
-          drawRain(canvas, particle);
+          drawRain(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_HEART:
+          drawHeart(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_STAR:
+          drawStar(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_BUBBLE:
+          drawBubble(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_FIREFLY:
+          drawFirefly(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_GINKGO:
+          drawGinkgo(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_CONFETTI:
+          drawConfetti(canvas, particle, sizeScale);
           break;
         case EffectSettings.EFFECT_SAKURA:
         default:
-          drawPetal(canvas, particle);
+          drawPetal(canvas, particle, sizeScale);
           break;
       }
     }
   }
 
-  private void drawPetal(Canvas canvas, Particle particle) {
-    float s = particle.size * settings.sizeScale();
+  private void drawPetal(Canvas canvas, Particle particle, float sizeScale) {
+    float s = particle.size * sizeScale;
     paint.setColor(particle.color);
     paint.setAlpha(particle.alpha);
     strokePaint.setColor(0xFFFFFFFF);
@@ -219,13 +410,13 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.translate(particle.x, particle.y);
     canvas.rotate(particle.rotation);
     canvas.scale(s, s);
-    canvas.drawPath(petalPath, paint);
+    canvas.drawPath(PETAL_PATH, paint);
     canvas.drawLine(0f, -0.38f, 0f, 0.42f, strokePaint);
     canvas.restore();
   }
 
-  private void drawSnow(Canvas canvas, Particle particle) {
-    float radius = particle.size * settings.sizeScale();
+  private void drawSnow(Canvas canvas, Particle particle, float sizeScale) {
+    float radius = particle.size * sizeScale;
     paint.setColor(particle.color);
     if (particle.variant == 1 && radius > 2.6f * density) {
       strokePaint.setColor(particle.color);
@@ -249,8 +440,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     }
   }
 
-  private void drawMaple(Canvas canvas, Particle particle) {
-    float s = particle.size * settings.sizeScale();
+  private void drawMaple(Canvas canvas, Particle particle, float sizeScale) {
+    float s = particle.size * sizeScale;
     paint.setColor(particle.color);
     paint.setAlpha(particle.alpha);
     strokePaint.setColor(0xFF7B241C);
@@ -260,7 +451,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.translate(particle.x, particle.y);
     canvas.rotate(particle.rotation);
     canvas.scale(s, s);
-    canvas.drawPath(maplePath, paint);
+    canvas.drawPath(MAPLE_PATH, paint);
     canvas.drawLine(0f, 0.38f, 0f, -0.92f, strokePaint);
     canvas.drawLine(0f, 0.38f, -0.86f, -0.10f, strokePaint);
     canvas.drawLine(0f, 0.38f, 0.86f, -0.10f, strokePaint);
@@ -269,13 +460,13 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.restore();
   }
 
-  private void drawRain(Canvas canvas, Particle particle) {
-    float length = particle.size * settings.sizeScale();
+  private void drawRain(Canvas canvas, Particle particle, float sizeScale) {
+    float length = particle.size * sizeScale;
     float tailX = particle.x - length * particle.driftRatio;
     float tailY = particle.y - length;
     strokePaint.setColor(particle.color);
     strokePaint.setAlpha(particle.alpha);
-    strokePaint.setStrokeWidth(particle.strokeWidth * density * (0.7f + 0.3f * settings.sizeScale()));
+    strokePaint.setStrokeWidth(particle.strokeWidth * density * (0.7f + 0.3f * sizeScale));
     canvas.drawLine(tailX, tailY, particle.x, particle.y, strokePaint);
     float headX = tailX + (particle.x - tailX) * 0.72f;
     float headY = tailY + (particle.y - tailY) * 0.72f;
@@ -283,8 +474,161 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.drawLine(headX, headY, particle.x, particle.y, strokePaint);
   }
 
+  private void drawHeart(Canvas canvas, Particle particle, float sizeScale) {
+    // Gentle pulse on top of the slow sink; rotation rocks side to side (aux = pulse
+    // frequency, swaySpeed drives both the sideways sway and the rocking).
+    float pulse = 1f + 0.09f * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    float s = particle.size * sizeScale * pulse;
+    float rock =
+        particle.rotation
+            + 24f * (float) Math.sin(effectTimeSeconds * particle.swaySpeed + particle.auxPhase);
+    paint.setColor(particle.color);
+    paint.setAlpha(particle.alpha);
+    canvas.save();
+    canvas.translate(particle.x, particle.y);
+    canvas.rotate(rock);
+    canvas.scale(s, s);
+    canvas.drawPath(HEART_PATH, paint);
+    paint.setColor(0xFFFFFFFF);
+    paint.setAlpha(Math.min(80, particle.alpha / 3));
+    canvas.drawCircle(-0.34f, -0.38f, 0.16f, paint);
+    canvas.restore();
+  }
+
+  private void drawStar(Canvas canvas, Particle particle, float sizeScale) {
+    // Twinkle: alpha (and a little scale) breathe while the star descends slowly.
+    float twinkle =
+        0.5f + 0.5f * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    float alpha = particle.alpha * (0.25f + 0.75f * twinkle);
+    float s = particle.size * sizeScale * (0.8f + 0.35f * twinkle);
+    paint.setColor(particle.color);
+    if (particle.variant == 1) {
+      // Small round dot with a soft halo.
+      paint.setAlpha(clampAlpha(alpha * 0.3f));
+      canvas.drawCircle(particle.x, particle.y, s * 2.4f, paint);
+      paint.setAlpha(clampAlpha(alpha));
+      canvas.drawCircle(particle.x, particle.y, s, paint);
+    } else {
+      // Four-point sparkle with a bright core.
+      paint.setAlpha(clampAlpha(alpha * 0.35f));
+      canvas.drawCircle(particle.x, particle.y, s * 0.55f, paint);
+      paint.setAlpha(clampAlpha(alpha));
+      canvas.save();
+      canvas.translate(particle.x, particle.y);
+      canvas.rotate(particle.rotation);
+      canvas.scale(s, s);
+      canvas.drawPath(SPARKLE_PATH, paint);
+      canvas.restore();
+      paint.setColor(0xFFFFFFFF);
+      paint.setAlpha(clampAlpha(alpha));
+      canvas.drawCircle(particle.x, particle.y, s * 0.16f, paint);
+    }
+  }
+
+  private void drawBubble(Canvas canvas, Particle particle, float sizeScale) {
+    // Translucent iridescent sphere rising with a slight wobble squash. The rim tint
+    // cycles through pastel hues; two highlight arcs sell the soap-film look.
+    float r = particle.size * sizeScale;
+    float wobble = (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    int tintIndex =
+        Math.abs((int) (effectTimeSeconds * 0.6f + particle.phase)) % BUBBLE_COLORS.length;
+    int tint = BUBBLE_COLORS[tintIndex];
+    canvas.save();
+    canvas.translate(particle.x, particle.y);
+    canvas.scale(1f + 0.05f * wobble, 1f - 0.05f * wobble);
+    paint.setColor(tint);
+    paint.setAlpha(26);
+    canvas.drawCircle(0f, 0f, r, paint);
+    strokePaint.setColor(tint);
+    strokePaint.setAlpha(particle.alpha);
+    strokePaint.setStrokeWidth(Math.max(1f, 0.09f * r));
+    canvas.drawCircle(0f, 0f, r, strokePaint);
+    float inset = r * 0.74f;
+    scratchRect.set(-inset, -inset, inset, inset);
+    strokePaint.setColor(0xFFFFFFFF);
+    strokePaint.setAlpha(Math.min(200, particle.alpha + 60));
+    strokePaint.setStrokeWidth(Math.max(1.2f, 0.13f * r));
+    canvas.drawArc(scratchRect, 195f, 75f, false, strokePaint);
+    strokePaint.setColor(BUBBLE_COLORS[(tintIndex + 2) % BUBBLE_COLORS.length]);
+    strokePaint.setAlpha(Math.min(150, particle.alpha));
+    canvas.drawArc(scratchRect, 25f, 55f, false, strokePaint);
+    paint.setColor(0xFFFFFFFF);
+    paint.setAlpha(Math.min(210, particle.alpha + 70));
+    canvas.drawCircle(-r * 0.38f, -r * 0.44f, r * 0.11f, paint);
+    canvas.restore();
+  }
+
+  private void drawFirefly(Canvas canvas, Particle particle, float sizeScale) {
+    // Warm glow that blinks: mostly dim, swelling bright, then fading (driftRatio =
+    // blink frequency; aux is the y-wander frequency). Layered translucent circles
+    // instead of a blur filter for perf.
+    float blink =
+        0.5f + 0.5f * (float) Math.sin(effectTimeSeconds * particle.driftRatio + particle.phase);
+    blink = 0.12f + 0.88f * blink * blink;
+    float r = particle.size * sizeScale * (0.85f + 0.3f * blink);
+    paint.setColor(particle.color);
+    paint.setAlpha(clampAlpha(34f * blink));
+    canvas.drawCircle(particle.x, particle.y, r * 3.4f, paint);
+    paint.setAlpha(clampAlpha(70f * blink));
+    canvas.drawCircle(particle.x, particle.y, r * 2f, paint);
+    paint.setAlpha(clampAlpha(particle.alpha * blink));
+    canvas.drawCircle(particle.x, particle.y, r, paint);
+    paint.setColor(0xFFFFFBEA);
+    paint.setAlpha(clampAlpha(255f * blink));
+    canvas.drawCircle(particle.x, particle.y, r * 0.45f, paint);
+  }
+
+  private void drawGinkgo(Canvas canvas, Particle particle, float sizeScale) {
+    // Fan leaf flipping as it flutters down: rotation oscillates while scaleX folds
+    // toward edge-on and back (aux = flutter frequency).
+    float s = particle.size * sizeScale;
+    float flutter = (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    float fold =
+        0.45f
+            + 0.55f
+                * Math.abs(
+                    (float) Math.cos(effectTimeSeconds * particle.aux * 0.7f + particle.auxPhase));
+    paint.setColor(particle.color);
+    paint.setAlpha(particle.alpha);
+    strokePaint.setColor(0xFF8A7A2E);
+    strokePaint.setAlpha(Math.min(110, particle.alpha / 2));
+    strokePaint.setStrokeWidth(0.045f);
+    canvas.save();
+    canvas.translate(particle.x, particle.y);
+    canvas.rotate(particle.rotation + 38f * flutter);
+    canvas.scale(s * fold, s);
+    canvas.drawPath(GINKGO_PATH, paint);
+    canvas.drawLine(0f, 0.9f, 0f, 0.12f, strokePaint);
+    canvas.drawLine(0f, 0.12f, -0.62f, -0.68f, strokePaint);
+    canvas.drawLine(0f, 0.12f, -0.3f, -0.84f, strokePaint);
+    canvas.drawLine(0f, 0.12f, 0f, -0.6f, strokePaint);
+    canvas.drawLine(0f, 0.12f, 0.3f, -0.84f, strokePaint);
+    canvas.drawLine(0f, 0.12f, 0.62f, -0.68f, strokePaint);
+    canvas.restore();
+  }
+
+  private void drawConfetti(Canvas canvas, Particle particle, float sizeScale) {
+    // Colorful paper tumbling fast: continuous spin plus a flip fold (aux = flip
+    // frequency); alpha dips when the piece turns edge-on.
+    float s = particle.size * sizeScale;
+    float flip = (float) Math.cos(effectTimeSeconds * particle.aux + particle.phase);
+    paint.setColor(particle.color);
+    paint.setAlpha(clampAlpha(particle.alpha * (0.45f + 0.55f * Math.abs(flip))));
+    canvas.save();
+    canvas.translate(particle.x, particle.y);
+    canvas.rotate(particle.rotation);
+    canvas.scale(Math.max(0.12f, Math.abs(flip)), 1f);
+    if (particle.variant == 1) {
+      canvas.drawCircle(0f, 0f, s * 0.42f, paint);
+    } else {
+      canvas.drawRect(-s * 0.5f, -s * 0.28f, s * 0.5f, s * 0.28f, paint);
+    }
+    canvas.restore();
+  }
+
   private Particle newParticle(int width, int height, boolean anywhere) {
-    Particle particle = new Particle();
+    Particle particle =
+        particlePool.isEmpty() ? new Particle() : particlePool.remove(particlePool.size() - 1);
     resetParticle(particle, width, anywhere);
     if (anywhere) particle.y = random.nextFloat() * height;
     return particle;
@@ -295,6 +639,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     particle.y =
         anywhere ? random.nextFloat() * Math.max(1, getHeight()) : -random.nextFloat() * 80 * density;
     particle.phase = random.nextFloat() * (float) (Math.PI * 2);
+    particle.auxPhase = random.nextFloat() * (float) (Math.PI * 2);
+    particle.aux = 0f;
     particle.rotation = random.nextFloat() * 360f;
     particle.variant = 0;
     particle.driftRatio = 0f;
@@ -337,6 +683,84 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         particle.x = -50 * density + random.nextFloat() * (Math.max(1, width) + 100 * density);
         if (!anywhere) particle.y = -random.nextFloat() * 40 * density;
         break;
+      case EffectSettings.EFFECT_HEART:
+        // Slow sink, gentle sway; rotation is a base tilt rocked in drawHeart.
+        particle.size = (7f + random.nextFloat() * 6f) * density;
+        particle.fallSpeed = (24f + random.nextFloat() * 28f) * density;
+        particle.sway = (8f + random.nextFloat() * 12f) * density;
+        particle.swaySpeed = 0.6f + random.nextFloat() * 0.8f;
+        particle.rotation = -18f + random.nextFloat() * 36f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 1.6f + random.nextFloat() * 1.0f;
+        particle.alpha = 130 + random.nextInt(90);
+        particle.color = HEART_COLORS[random.nextInt(HEART_COLORS.length)];
+        break;
+      case EffectSettings.EFFECT_STAR:
+        // Slow descent; variant 1 is a small dot, variant 0 a four-point sparkle.
+        particle.size = (4f + random.nextFloat() * 5f) * density;
+        particle.variant = random.nextFloat() < 0.35f ? 1 : 0;
+        if (particle.variant == 1) particle.size *= 0.35f;
+        particle.fallSpeed = (14f + random.nextFloat() * 20f) * density;
+        particle.sway = (6f + random.nextFloat() * 10f) * density;
+        particle.swaySpeed = 0.5f + random.nextFloat() * 0.7f;
+        particle.rotationSpeed = -25f + random.nextFloat() * 50f;
+        particle.aux = 1.8f + random.nextFloat() * 1.8f;
+        particle.alpha = 150 + random.nextInt(105);
+        particle.color = STAR_COLORS[random.nextInt(STAR_COLORS.length)];
+        break;
+      case EffectSettings.EFFECT_BUBBLE:
+        // Negative fallSpeed: bubbles float up, wobbling side to side, and respawn
+        // below the bottom edge after vanishing at the top.
+        particle.size = (6f + random.nextFloat() * 12f) * density;
+        if (random.nextFloat() < 0.15f) {
+          particle.size = (19f + random.nextFloat() * 7f) * density;
+        }
+        particle.fallSpeed = -(18f + random.nextFloat() * 24f) * density;
+        particle.sway = (10f + random.nextFloat() * 16f) * density;
+        particle.swaySpeed = 0.8f + random.nextFloat() * 1.0f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 1.5f + random.nextFloat() * 1.5f;
+        particle.alpha = 90 + random.nextInt(70);
+        particle.color = BUBBLE_COLORS[random.nextInt(BUBBLE_COLORS.length)];
+        if (!anywhere) particle.y = getHeight() + random.nextFloat() * 80 * density;
+        break;
+      case EffectSettings.EFFECT_FIREFLY:
+        // Free wander (see updateParticles): sway = wander speed, swaySpeed/aux are
+        // the x/y noise frequencies, fallSpeed only a faint downward bias.
+        particle.size = (1.6f + random.nextFloat() * 1.2f) * density;
+        particle.fallSpeed = (3f + random.nextFloat() * 6f) * density;
+        particle.sway = (22f + random.nextFloat() * 22f) * density;
+        particle.swaySpeed = 0.35f + random.nextFloat() * 0.45f;
+        particle.aux = 0.3f + random.nextFloat() * 0.5f;
+        particle.driftRatio = 1.2f + random.nextFloat() * 1.6f;
+        particle.rotationSpeed = 0f;
+        particle.alpha = 200 + random.nextInt(55);
+        particle.color = FIREFLY_COLORS[random.nextInt(FIREFLY_COLORS.length)];
+        break;
+      case EffectSettings.EFFECT_GINKGO:
+        // Flutter down flipping; rotation is a base tilt oscillated in drawGinkgo.
+        particle.size = (8f + random.nextFloat() * 6f) * density;
+        particle.fallSpeed = (30f + random.nextFloat() * 34f) * density;
+        particle.sway = (14f + random.nextFloat() * 16f) * density;
+        particle.swaySpeed = 0.7f + random.nextFloat() * 0.8f;
+        particle.rotation = -30f + random.nextFloat() * 60f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 1.4f + random.nextFloat() * 1.2f;
+        particle.alpha = 150 + random.nextInt(80);
+        particle.color = GINKGO_COLORS[random.nextInt(GINKGO_COLORS.length)];
+        break;
+      case EffectSettings.EFFECT_CONFETTI:
+        // Fast tumble: quicker fall, wide scatter sway, fast spin and flip.
+        particle.size = (5f + random.nextFloat() * 5f) * density;
+        particle.variant = random.nextFloat() < 0.35f ? 1 : 0;
+        particle.fallSpeed = (70f + random.nextFloat() * 70f) * density;
+        particle.sway = (12f + random.nextFloat() * 18f) * density;
+        particle.swaySpeed = 1.0f + random.nextFloat() * 1.2f;
+        particle.rotationSpeed = -180f + random.nextFloat() * 360f;
+        particle.aux = 3.0f + random.nextFloat() * 3.5f;
+        particle.alpha = 170 + random.nextInt(85);
+        particle.color = CONFETTI_COLORS[random.nextInt(CONFETTI_COLORS.length)];
+        break;
       case EffectSettings.EFFECT_SAKURA:
       default:
         particle.size = (7f + random.nextFloat() * 9f) * density;
@@ -375,6 +799,42 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     return path;
   }
 
+  private static Path buildHeartPath() {
+    Path path = new Path();
+    path.moveTo(0f, 0.78f);
+    path.cubicTo(-1.05f, 0.05f, -0.85f, -0.78f, -0.42f, -0.8f);
+    path.cubicTo(-0.15f, -0.82f, 0f, -0.56f, 0f, -0.38f);
+    path.cubicTo(0f, -0.56f, 0.15f, -0.82f, 0.42f, -0.8f);
+    path.cubicTo(0.85f, -0.78f, 1.05f, 0.05f, 0f, 0.78f);
+    path.close();
+    return path;
+  }
+
+  private static Path buildSparklePath() {
+    // Four-point sparkle: concave sides between N/E/S/W tips.
+    Path path = new Path();
+    path.moveTo(0f, -1f);
+    path.quadTo(0.13f, -0.13f, 1f, 0f);
+    path.quadTo(0.13f, 0.13f, 0f, 1f);
+    path.quadTo(-0.13f, 0.13f, -1f, 0f);
+    path.quadTo(-0.13f, -0.13f, 0f, -1f);
+    path.close();
+    return path;
+  }
+
+  private static Path buildGinkgoPath() {
+    // Fan leaf: narrow stem at the bottom, wide fan with a center notch at the top.
+    Path path = new Path();
+    path.moveTo(0f, 0.92f);
+    path.lineTo(-0.045f, 0.18f);
+    path.cubicTo(-0.75f, 0.05f, -1.0f, -0.35f, -0.82f, -0.72f);
+    path.cubicTo(-0.62f, -1.02f, -0.18f, -0.95f, 0f, -0.62f);
+    path.cubicTo(0.18f, -0.95f, 0.62f, -1.02f, 0.82f, -0.72f);
+    path.cubicTo(1.0f, -0.35f, 0.75f, 0.05f, 0.045f, 0.18f);
+    path.close();
+    return path;
+  }
+
   private boolean animationsDisabled() {
     try {
       float scale =
@@ -394,6 +854,10 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     return Math.max(min, Math.min(max, value));
   }
 
+  private static int clampAlpha(float alpha) {
+    return Math.max(0, Math.min(255, Math.round(alpha)));
+  }
+
   private static final class Particle {
     float x;
     float y;
@@ -406,6 +870,9 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     float rotationSpeed;
     float driftRatio;
     float strokeWidth;
+    /** Per-effect rhythm frequency: pulse / twinkle / wobble / flutter / flip / wander-y. */
+    float aux;
+    float auxPhase;
     int alpha;
     int color;
     int variant;
