@@ -1,8 +1,8 @@
 package tw.yuzhen.sakuraalways;
 
 import android.content.ContentProvider;
-import android.content.ContentValues;
 import android.content.Context;
+import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -19,8 +19,8 @@ public final class SettingsProvider extends ContentProvider {
   public Cursor query(
       Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
     Context context = getContext();
-    // Exported for LINE (different uid) only: refuse every other caller so the
-    // LLM API key in this cursor cannot be harvested by arbitrary apps.
+    // Exported for LINE (different uid) only: refuse every other caller so
+    // settings cannot be harvested by arbitrary apps.
     // getCallingPackage() is system-verified (a caller cannot spoof another
     // package name); a signature check is impossible because NPatch-repacked
     // LINE is signed differently from this app. The settings app itself reads
@@ -54,15 +54,48 @@ public final class SettingsProvider extends ContentProvider {
               EffectSettings.KEY_GLOBAL_EFFECT,
               EffectSettings.KEY_SHOW_UNREAD_FOLDER,
               EffectSettings.KEY_PAGE_EFFECTS,
-              EffectSettings.KEY_TRANSLATE_ENABLED,
-              EffectSettings.KEY_TRANSLATE_TARGET,
-              EffectSettings.KEY_TRANSLATE_INCOMING_TARGET,
-              EffectSettings.KEY_TRANSLATE_OUTGOING_TARGET,
-              EffectSettings.KEY_TRANSLATE_ENGINE,
-              EffectSettings.KEY_LLM_ENDPOINT,
-              EffectSettings.KEY_LLM_MODEL,
-              EffectSettings.KEY_LLM_API_KEY,
-              EffectSettings.KEY_MATERIAL_YOU
+              EffectSettings.KEY_MATERIAL_YOU,
+              EffectSettings.KEY_PERF_DIAG,
+              EffectSettings.KEY_PERF_GUARD,
+              EffectSettings.KEY_ACCENT_COLOR,
+              EffectSettings.KEY_AMOLED,
+              EffectSettings.KEY_SPRING_STIFFNESS,
+              EffectSettings.KEY_SPRING_DAMPING,
+              EffectSettings.KEY_TRANSITION_MS,
+              EffectSettings.KEY_PARALLAX,
+              EffectSettings.KEY_TRANSITION_DEPTH,
+              EffectSettings.KEY_RUBBER_BAND,
+              EffectSettings.KEY_SWIPE_THRESHOLD,
+              EffectSettings.KEY_SWIPE_FLING,
+              EffectSettings.KEY_SWIPE_PROJECTION,
+              EffectSettings.KEY_EDGE_SHADOW,
+              EffectSettings.KEY_STAGGER_MS,
+              EffectSettings.KEY_PRESS_DEPTH,
+              EffectSettings.KEY_SWITCH_POP,
+              EffectSettings.KEY_SEGMENT_ELASTIC,
+              EffectSettings.KEY_INDICATOR_RUBBER,
+              EffectSettings.KEY_LIST_SCROLL,
+              EffectSettings.KEY_LIST_SCROLL_STRENGTH,
+              EffectSettings.KEY_SHIMMER,
+              EffectSettings.KEY_SHIMMER_SPEED,
+              EffectSettings.KEY_BANNER_STYLE,
+              EffectSettings.KEY_BANNER_HOLD_MS,
+              EffectSettings.KEY_LOADING_STYLE,
+              EffectSettings.KEY_HERO_MORPH,
+              EffectSettings.KEY_HERO_MORPH_PERCENT,
+              EffectSettings.KEY_MESSAGE_BOUNCE,
+              EffectSettings.KEY_NAV_BOUNCE,
+              EffectSettings.KEY_FOLDER_SLIDE_DP,
+              EffectSettings.KEY_FOLDER_FADE,
+              EffectSettings.KEY_PARTICLE_SWAY,
+              EffectSettings.KEY_PARTICLE_SPIN,
+              EffectSettings.KEY_PARTICLE_WIND,
+              EffectSettings.KEY_SCROLL_SMOOTH,
+              EffectSettings.KEY_SCROLL_FRICTION,
+              EffectSettings.KEY_SCROLL_OVERSCROLL,
+              EffectSettings.KEY_SCROLL_FRAME_GUARD,
+              EffectSettings.KEY_CLICK_ZOOM_START,
+              EffectSettings.KEY_CLICK_ZOOM_DIM
             });
     cursor.addRow(
         new Object[] {
@@ -83,20 +116,48 @@ public final class SettingsProvider extends ContentProvider {
           settings.globalEffect ? 1 : 0,
           settings.showUnreadFolder ? 1 : 0,
           settings.pageEffectsMask,
-          settings.translateEnabled ? 1 : 0,
-          settings.translateOutgoingTarget,
-          settings.translateIncomingTarget,
-          settings.translateOutgoingTarget,
-          settings.translateEngine,
-          settings.llmEndpoint,
-          settings.llmModel,
-          // API key lives only in the module app's private prefs; handed to LINE
-          // transiently through this cursor/broadcast, never cached there.
-          context == null ? ""
-              : context.getSharedPreferences(
-                      EffectSettings.SECRETS_PREFS_NAME, Context.MODE_PRIVATE)
-                  .getString(EffectSettings.KEY_LLM_API_KEY, ""),
-          settings.materialYou ? 1 : 0
+          settings.materialYou ? 1 : 0,
+          settings.perfDiagEnabled ? 1 : 0,
+          settings.perfGuardEnabled ? 1 : 0,
+          settings.accentColor,
+          settings.amoled ? 1 : 0,
+          settings.springStiffness,
+          settings.springDampingPercent,
+          settings.transitionDurationMs,
+          settings.parallaxPercent,
+          settings.transitionDepthPercent,
+          settings.rubberBandPercent,
+          settings.swipeThresholdPercent,
+          settings.swipeFlingDp,
+          settings.swipeProjectionMs,
+          settings.edgeShadowPercent,
+          settings.staggerMs,
+          settings.pressDepthPercent,
+          settings.switchPopPercent,
+          settings.segmentElasticPercent,
+          settings.indicatorRubberPercent,
+          settings.listScrollEffect,
+          settings.listScrollStrength,
+          settings.shimmerEnabled ? 1 : 0,
+          settings.shimmerSpeedPercent,
+          settings.bannerStyle,
+          settings.bannerHoldMs,
+          settings.loadingStyle,
+          settings.heroMorphEnabled ? 1 : 0,
+          settings.heroMorphPercent,
+          settings.messageBouncePercent,
+          settings.navBouncePercent,
+          settings.folderSlideDp,
+          settings.folderFadePercent,
+          settings.particleSwayPercent,
+          settings.particleSpinPercent,
+          settings.particleWindPercent,
+          settings.scrollSmoothPercent,
+          settings.scrollFrictionPercent,
+          settings.scrollOverscrollPercent,
+          settings.scrollFrameGuard ? 1 : 0,
+          settings.clickZoomStartPercent,
+          settings.clickZoomDimPercent
         });
     return cursor;
   }

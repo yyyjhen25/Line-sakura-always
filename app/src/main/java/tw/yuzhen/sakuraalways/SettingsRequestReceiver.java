@@ -11,7 +11,7 @@ import android.os.SystemClock;
  *
  * <p>Exported, and the sender (LINE, another package/signer under NPatch) cannot be
  * signature-checked, so any app could trigger a reply. The reply is package-targeted at LINE
- * only — the triggerer never receives the settings or the LLM API key — but replies are still
+ * only — the triggerer never receives the settings — but replies are still
  * action-checked and rate-limited so this cannot be used to spam LINE with settings broadcasts.
  * The legit requester throttles itself to one request per 10s (SakuraModule), so a 3s floor
  * here never drops a real request.
@@ -27,11 +27,8 @@ public final class SettingsRequestReceiver extends BroadcastReceiver {
       long now = SystemClock.elapsedRealtime();
       if (now - lastReplyAtElapsed < 3_000L) return;
       lastReplyAtElapsed = now;
-      String key = context.getSharedPreferences(EffectSettings.SECRETS_PREFS_NAME, Context.MODE_PRIVATE)
-          .getString(EffectSettings.KEY_LLM_API_KEY, "");
       EffectSettings settings =
-          EffectSettings.loadCached(context).withCategoriesJson(Categories.configJson(context))
-              .withLlmApiKey(key == null ? "" : key);
+          EffectSettings.loadCached(context).withCategoriesJson(Categories.configJson(context));
       Intent reply = new Intent(EffectSettings.ACTION_SETTINGS_CHANGED);
       reply.setPackage(EffectSettings.LINE_PACKAGE);
       reply.putExtras(settings.toBundle());

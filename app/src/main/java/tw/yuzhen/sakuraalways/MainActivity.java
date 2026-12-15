@@ -13,6 +13,8 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Choreographer;
+import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -29,14 +31,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Sakura Always settings.
+ * Sakura settings.
  *
  * <p>Sakura moonlight: deep plum night, petal pink, moon gold spent
  * sparingly (selected-tab dot, version marks, preview crescent). The hero of
  * the app is the live falling preview; everything under it stays quiet —
  * grouped settings in opaque cards, navigation and status as plain list
  * rows, glass reserved for the control layer (floating capsule tab bar
- * 首頁／效果／分類／翻譯／更多, glass circle to open LINE, detail-page back
+ * 首頁／效果／分類／效能／更多, glass circle to open LINE, detail-page back
  * button). Detail pages （動畫／外觀／診斷／說明） live under 更多 and return
  * to their tab on back (predictive back included). Every setting keeps its
  * previous storage, broadcast and handler wiring.
@@ -45,11 +47,12 @@ public final class MainActivity extends Activity {
 
   // ---- effect picker ids (0.9.0) ---------------------------------------------
   // Picker contract: id = index into EffectSettings.EFFECT_VALUES
-  // (0櫻花 1雪花 2楓葉 3雨絲 4關閉 5愛心 6星星 7泡泡 8螢火蟲 9銀杏 10紙片);
+  // (0櫻花 1雪花 2楓葉 3雨絲 4關閉 5愛心 6星星 7泡泡 8螢火蟲 9銀杏 10紙片
+  //  11流星 12星空);
   // the stored/broadcast value is that string, via EffectSettings.effectForId.
   static final String[] EFFECT_LABELS = {
       "櫻花", "雪花", "楓葉", "雨絲", "關閉",
-      "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片"
+      "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片", "流星", "星空"
   };
   static final String[] EFFECT_VALUES = EffectSettings.EFFECT_VALUES;
   /** Per-effect icon tint for picker tiles (sakura theme; readable in dark). */
@@ -57,32 +60,83 @@ public final class MainActivity extends Activity {
       Color.rgb(232, 98, 143), Color.rgb(110, 168, 216), Color.rgb(216, 110, 52),
       Color.rgb(96, 150, 190), Color.rgb(140, 140, 150),
       Color.rgb(230, 72, 110), Color.rgb(232, 172, 44), Color.rgb(84, 178, 205),
-      Color.rgb(168, 190, 60), Color.rgb(222, 178, 52), Color.rgb(150, 104, 220)
+      Color.rgb(168, 190, 60), Color.rgb(222, 178, 52), Color.rgb(150, 104, 220),
+      Color.rgb(120, 180, 255), Color.rgb(255, 214, 110)
   };
 
   static int effectIdFor(String value) {
     return EffectSettings.idForEffect(value);
   }
 
+  private static int indexOfValue(String[] values, String value) {
+    for (int i = 0; i < values.length; i++) {
+      if (values[i].equals(value)) return i;
+    }
+    return 0;
+  }
+
   // ---- tabs & detail pages ----------------------------------------------------
   private static final int TAB_HOME = 0;
   private static final int TAB_EFFECT = 1;
   private static final int TAB_CATEGORY = 2;
-  private static final int TAB_TRANSLATE = 3;
+  private static final int TAB_PERF = 3;
   private static final int TAB_MORE = 4;
-  private static final String[] TAB_LABELS = {"首頁", "效果", "分類", "翻譯", "更多"};
+  private static final String[] TAB_LABELS = {"首頁", "效果", "分類", "效能", "更多"};
   private static final int[] TAB_ICONS = {
       UiKit.ICON_HOME, UiKit.ICON_EFFECT, UiKit.ICON_FOLDER,
-      UiKit.ICON_TRANSLATE, UiKit.ICON_MORE
+      UiKit.ICON_PULSE, UiKit.ICON_MORE
   };
   private static final int DETAIL_ANIMATION = 0;
   private static final int DETAIL_APPEARANCE = 1;
   private static final int DETAIL_DIAGNOSTICS = 2;
   private static final int DETAIL_HELP = 3;
+  private static final int DETAIL_BACKUP = 4;
+  private static final int DETAIL_OTHER = 5;
+  private static final int DETAIL_ABOUT = 6;
 
   // ---- palette (resolved per light/dark + Material You in onCreate) ----------
   private boolean darkMode;
   private boolean materialYou;
+  private boolean amoled;
+  private int accentColor;
+  private boolean perfDiagEnabled = true;
+  private boolean perfGuardEnabled = true;
+  private TextView perfStatusView;
+  private TextView perfResultView;
+  private TextView deviceResultView;
+  private boolean deviceIncludeUsage = true;
+  // 1.0.4 visual dashboard views (效能 tab).
+  private PerfDashboard.GaugeView dashGauge;
+  private TextView dashBatteryStats;
+  private PerfDashboard.UsageBarView dashRamBar;
+  private TextView dashRamLabel;
+  private PerfDashboard.UsageBarView dashStorageBar;
+  private TextView dashStorageLabel;
+  private PerfDashboard.UsageBarView dashHeapBar;
+  private TextView dashLineStats;
+  private PerfDashboard.TrendView dashMemoryTrend;
+  private TextView dashMemoryCaption;
+  private PerfDashboard.TrendView dashBatteryTrend;
+  private TextView dashBatteryCaption;
+  private PerfDashboard.HBarView dashTopApps;
+  private TextView dashDeviceLine;
+  private TextView dashStatusLine;
+  private final android.os.Handler dashHandler =
+      new android.os.Handler(android.os.Looper.getMainLooper());
+  private final Runnable dashAutoRefresh = new Runnable() {
+    @Override public void run() {
+      if (currentTab == TAB_PERF && currentDetail < 0) {
+        refreshDashboard(false);
+        dashHandler.postDelayed(this, 2000);
+      }
+    }
+  };
+  private boolean rootGranted;
+  private TextView rootStatusView;
+  private LinearLayout rootActions;
+  private PerfDashboard.HBarView rootProcChart;
+  private LinearLayout rootProcRows;
+  private TextView rootOutputView;
   private ThemeColors theme;
   private int colorBg;
   private int colorSurface;
@@ -97,7 +151,7 @@ public final class MainActivity extends Activity {
   private int colorOutline;
 
   private void initPalette() {
-    theme = ThemeColors.resolve(this, materialYou);
+    theme = ThemeColors.resolve(this, materialYou, accentColor, amoled);
     darkMode = theme.dark;
     colorBg = theme.bg;
     colorSurface = theme.surface;
@@ -122,20 +176,6 @@ public final class MainActivity extends Activity {
   private int pageEffectsMask;
   private final Switch[] pageSwitches = new Switch[EffectSettings.PAGE_COUNT];
   private boolean showUnreadFolder;
-  private boolean translateEnabled;
-  private String translateIncomingTarget;
-  private String translateOutgoingTarget;
-  private String translateEngine;
-  private String llmEndpoint;
-  private String llmModel;
-  private String llmApiKey;
-  private Switch translateSwitch;
-  private UiKit.Segmented incomingSegmented;
-  private UiKit.Segmented outgoingSegmented;
-  private UiKit.Segmented engineSegmented;
-  private View llmFields;
-  private TextView translateExampleIncoming;
-  private TextView translateExampleOutgoing;
   private Switch unreadFolderSwitch;
   private Switch categoriesSwitch;
   private Switch nativeMergeSwitch;
@@ -153,17 +193,48 @@ public final class MainActivity extends Activity {
   private Switch folderSwitchSwitch;
   private Switch bottomNavSwitch;
   private Switch swipeBackSwitch;
-  private UiKit.Segmented transitionSegmented;
+  private final List<TextView> transitionChecks = new ArrayList<>();
   private UiKit.Segmented messageSegmented;
   private FrameLayout animPreviewFrame;
   private TextView animPreviewCard;
   private TextView animPreviewBubble;
   private boolean refreshingAnimUi;
+  // 1.5.1 fine-grained motion tuning state (mirrors EffectSettings).
+  private int springStiffness, springDampingPercent, transitionDurationMs;
+  private int parallaxPercent, transitionDepthPercent, rubberBandPercent;
+  private int swipeThresholdPercent, swipeFlingDp, swipeProjectionMs;
+  private int edgeShadowPercent, staggerMs, pressDepthPercent;
+  private int switchPopPercent, segmentElasticPercent, indicatorRubberPercent;
+  private String listScrollEffect;
+  private int listScrollStrength, shimmerSpeedPercent, bannerHoldMs;
+  private boolean shimmerEnabled, heroMorphEnabled;
+  private String bannerStyle, loadingStyle;
+  private int heroMorphPercent, messageBouncePercent, navBouncePercent;
+  private int folderSlideDp, folderFadePercent;
+  private int particleSwayPercent, particleSpinPercent, particleWindPercent;
+  // 1.5.2 scroll physics + click-zoom.
+  private int scrollSmoothPercent, scrollFrictionPercent, scrollOverscrollPercent;
+  private boolean scrollFrameGuard;
+  private int clickZoomStartPercent, clickZoomDimPercent;
+  private Switch scrollFrameGuardSwitch;
+  private boolean syncingMainSliders;
+  private boolean advancedExpanded;
+  private LinearLayout advancedContainer;
+  private TextView advancedChevron;
+  // Last tap origin (fractions of window) for click-zoom page swaps.
+  private float tapOriginX = 0.5f, tapOriginY = 0.5f;
+  private float tapDownX, tapDownY;
+  private long tapDownTime;
+  private final java.util.Map<String, SeekBar> tuningSeeks = new java.util.HashMap<>();
+  private final java.util.Map<String, TextView> tuningValues = new java.util.HashMap<>();
+  private UiKit.Segmented listScrollSegmented, bannerSegmented, loadingSegmented;
+  private Switch shimmerSwitch, heroMorphSwitch;
+  private View shimmerBar, loadingPreview, topBanner;
+  private android.animation.ValueAnimator shimmerAnimator, loadingAnimator;
+  private FrameLayout rootFrame;
   private Categories.Config config;
   private String selectedCategoryId;
   private View onboardingCard;
-  private EditText llmEndpointInput;
-  private EditText llmModelInput;
   private final List<View> presetTiles = new ArrayList<>();
   private LinearLayout categoryChipRow;
   private LinearLayout chatChecklist;
@@ -186,8 +257,15 @@ public final class MainActivity extends Activity {
   // Live status summaries (home status card + 更多 rows).
   private TextView homeEffectValue;
   private TextView homeCategoryValue;
-  private TextView homeTranslateValue;
   private TextView homeAnimValue;
+  private TextView homeEffectChip;
+  private TextView homeCategoryChip;
+  private TextView homeAnimChip;
+  private TextView homeStatEffect;
+  private TextView homeStatCategories;
+  private boolean floatingGlass;
+  private TextView homeAppearanceValue;
+  private TextView homeDiagValue;
   private TextView moreAnimSummary;
   private TextView moreAppearanceSummary;
   private TextView moreDiagSummary;
@@ -197,7 +275,7 @@ public final class MainActivity extends Activity {
   private LinearLayout bottomBar;
   private UiKit.GlassTabBar tabBar;
   private final View[] tabPages = new View[TAB_LABELS.length];
-  private final View[] detailPages = new View[4];
+  private final View[] detailPages = new View[7];
   private int currentTab = TAB_HOME;
   private int currentDetail = -1;
   private int detailReturnTab = TAB_MORE;
@@ -214,16 +292,14 @@ public final class MainActivity extends Activity {
     categoriesEnabled = saved.categoriesEnabled;
     nativeMergeEnabled = saved.nativeMergeEnabled;
     pageEffectsMask = saved.pageEffectsMask;
-    translateEnabled = saved.translateEnabled;
-    translateIncomingTarget = saved.translateIncomingTarget;
-    translateOutgoingTarget = saved.translateOutgoingTarget;
-    translateEngine = saved.translateEngine;
-    llmEndpoint = saved.llmEndpoint;
-    llmModel = saved.llmModel;
-    llmApiKey = getSharedPreferences(EffectSettings.SECRETS_PREFS_NAME, MODE_PRIVATE)
-        .getString(EffectSettings.KEY_LLM_API_KEY, "");
+    // 1.3.0 removed translation; clear any legacy secret left by older builds.
+    getSharedPreferences("sakura_secrets", MODE_PRIVATE).edit().clear().apply();
     showUnreadFolder = saved.showUnreadFolder;
     materialYou = saved.materialYou;
+    amoled = saved.amoled;
+    accentColor = saved.accentColor;
+    perfDiagEnabled = saved.perfDiagEnabled;
+    perfGuardEnabled = saved.perfGuardEnabled;
     animSpeedPercent = saved.animSpeedPercent;
     transitionStyle = saved.transitionStyle;
     messageAnim = saved.messageAnim;
@@ -231,6 +307,9 @@ public final class MainActivity extends Activity {
     folderSwitchAnim = saved.folderSwitchAnim;
     bottomNavBounce = saved.bottomNavBounce;
     swipeBack = saved.swipeBack;
+    loadTuningFrom(saved);
+    floatingGlass = getSharedPreferences("sakura_ui", MODE_PRIVATE)
+        .getBoolean("floating_glass", false);
     config = Categories.loadConfig(this);
     if (!config.categories.isEmpty()) selectedCategoryId = config.categories.get(0).id;
 
@@ -253,12 +332,15 @@ public final class MainActivity extends Activity {
     tabPages[TAB_HOME] = buildHomePage();
     tabPages[TAB_EFFECT] = buildEffectPage();
     tabPages[TAB_CATEGORY] = buildCategoryPage();
-    tabPages[TAB_TRANSLATE] = buildTranslatePage();
+    tabPages[TAB_PERF] = buildPerfPage();
     tabPages[TAB_MORE] = buildMorePage();
     detailPages[DETAIL_ANIMATION] = buildAnimationDetailPage();
     detailPages[DETAIL_APPEARANCE] = buildAppearanceDetailPage();
     detailPages[DETAIL_DIAGNOSTICS] = buildDiagnosticsDetailPage();
     detailPages[DETAIL_HELP] = buildHelpDetailPage();
+    detailPages[DETAIL_BACKUP] = buildBackupDetailPage();
+    detailPages[DETAIL_OTHER] = buildOtherDetailPage();
+    detailPages[DETAIL_ABOUT] = buildAboutDetailPage();
 
     setContentView(buildRoot());
 
@@ -268,6 +350,7 @@ public final class MainActivity extends Activity {
           android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
           () -> {
             if (currentDetail >= 0) showTab(detailReturnTab, true);
+            else if (currentTab != TAB_HOME) showTab(TAB_HOME, true);
             else finish();
           });
     }
@@ -281,10 +364,11 @@ public final class MainActivity extends Activity {
         case 0: startTab = TAB_EFFECT; break;
         case 1: startTab = TAB_CATEGORY; break;
         case 2: startTab = TAB_MORE; startDetail = DETAIL_ANIMATION; break;
-        case 3: startTab = TAB_TRANSLATE; break;
+        case 3: startTab = TAB_HOME; break; // legacy translation page removed in 1.3.0
         case 4: startTab = TAB_MORE; startDetail = DETAIL_DIAGNOSTICS; break;
         case 5: startTab = TAB_MORE; startDetail = DETAIL_HELP; break;
         case 6: startTab = TAB_MORE; startDetail = DETAIL_APPEARANCE; break;
+        case 7: startTab = TAB_PERF; break;
         default: break;
       }
     }
@@ -300,10 +384,73 @@ public final class MainActivity extends Activity {
     applySettings(false);
   }
 
+  private void loadTuningFrom(EffectSettings s) {
+    springStiffness = s.springStiffness;
+    springDampingPercent = s.springDampingPercent;
+    transitionDurationMs = s.transitionDurationMs;
+    parallaxPercent = s.parallaxPercent;
+    transitionDepthPercent = s.transitionDepthPercent;
+    rubberBandPercent = s.rubberBandPercent;
+    swipeThresholdPercent = s.swipeThresholdPercent;
+    swipeFlingDp = s.swipeFlingDp;
+    swipeProjectionMs = s.swipeProjectionMs;
+    edgeShadowPercent = s.edgeShadowPercent;
+    staggerMs = s.staggerMs;
+    pressDepthPercent = s.pressDepthPercent;
+    switchPopPercent = s.switchPopPercent;
+    segmentElasticPercent = s.segmentElasticPercent;
+    indicatorRubberPercent = s.indicatorRubberPercent;
+    listScrollEffect = s.listScrollEffect;
+    listScrollStrength = s.listScrollStrength;
+    shimmerEnabled = s.shimmerEnabled;
+    shimmerSpeedPercent = s.shimmerSpeedPercent;
+    bannerStyle = s.bannerStyle;
+    bannerHoldMs = s.bannerHoldMs;
+    loadingStyle = s.loadingStyle;
+    heroMorphEnabled = s.heroMorphEnabled;
+    heroMorphPercent = s.heroMorphPercent;
+    messageBouncePercent = s.messageBouncePercent;
+    navBouncePercent = s.navBouncePercent;
+    folderSlideDp = s.folderSlideDp;
+    folderFadePercent = s.folderFadePercent;
+    particleSwayPercent = s.particleSwayPercent;
+    particleSpinPercent = s.particleSpinPercent;
+    particleWindPercent = s.particleWindPercent;
+    scrollSmoothPercent = s.scrollSmoothPercent;
+    scrollFrictionPercent = s.scrollFrictionPercent;
+    scrollOverscrollPercent = s.scrollOverscrollPercent;
+    scrollFrameGuard = s.scrollFrameGuard;
+    clickZoomStartPercent = s.clickZoomStartPercent;
+    clickZoomDimPercent = s.clickZoomDimPercent;
+    Motion.configure(s);
+  }
+
+  private EffectSettings currentSettings() {
+    return new EffectSettings(effect, sizePercent, speedPercent, densityPercent,
+        categoriesEnabled, nativeMergeEnabled, null,
+        animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
+        folderSwitchAnim, bottomNavBounce, swipeBack,
+        pageEffectsMask, showUnreadFolder,
+        materialYou, perfDiagEnabled, perfGuardEnabled,
+        accentColor, amoled,
+        springStiffness, springDampingPercent, transitionDurationMs, parallaxPercent,
+        transitionDepthPercent, rubberBandPercent, swipeThresholdPercent, swipeFlingDp,
+        swipeProjectionMs, edgeShadowPercent, staggerMs, pressDepthPercent,
+        switchPopPercent, segmentElasticPercent, indicatorRubberPercent,
+        listScrollEffect, listScrollStrength, shimmerEnabled, shimmerSpeedPercent,
+        bannerStyle, bannerHoldMs, loadingStyle, heroMorphEnabled, heroMorphPercent,
+        messageBouncePercent, navBouncePercent, folderSlideDp, folderFadePercent,
+        particleSwayPercent, particleSpinPercent, particleWindPercent,
+        scrollSmoothPercent, scrollFrictionPercent, scrollOverscrollPercent,
+        scrollFrameGuard, clickZoomStartPercent, clickZoomDimPercent);
+  }
+
   @Override
   public void onBackPressed() {
     if (currentDetail >= 0) {
       showTab(detailReturnTab, true);
+    } else if (currentTab != TAB_HOME) {
+      showTab(TAB_HOME, true);
     } else {
       super.onBackPressed();
     }
@@ -313,36 +460,20 @@ public final class MainActivity extends Activity {
 
   private View buildRoot() {
     FrameLayout root = new FrameLayout(this);
-    root.setBackground(backdropGradient());
-    // Decorative colour blobs behind the glass layer; blurred on API 31+.
-    for (int i = 0; i < 2; i++) {
-      View blob = new View(this);
-      GradientDrawable blobBg = new GradientDrawable();
-      blobBg.setShape(GradientDrawable.OVAL);
-      // One faint moon-gold glow, one petal wash; nothing louder behind glass.
-      blobBg.setColor(ThemeColors.withAlpha(
-          i == 0 ? theme.moonGold : colorAccent, darkMode ? 42 : 52));
-      blob.setBackground(blobBg);
-      FrameLayout.LayoutParams blobParams = new FrameLayout.LayoutParams(dp(300), dp(300));
-      blobParams.gravity = i == 0 ? Gravity.TOP | Gravity.END : Gravity.BOTTOM | Gravity.START;
-      blobParams.setMargins(dp(-100), dp(-80), dp(-100), dp(-40));
-      blob.setLayoutParams(blobParams);
-      if (android.os.Build.VERSION.SDK_INT >= 31) {
-        blob.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
-            80f, 80f, android.graphics.Shader.TileMode.CLAMP));
-      }
-      root.addView(blob);
-    }
+    rootFrame = root;
+    // NPatch-clean backdrop: one flat neutral, no decorative wash.
+    root.setBackgroundColor(colorBg);
 
     contentHost = new FrameLayout(this);
     root.addView(contentHost, new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
     bottomBar = buildBottomBar();
+    bottomBar.setVisibility(floatingGlass ? View.VISIBLE : View.GONE);
     FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
     barParams.gravity = Gravity.BOTTOM;
-    barParams.setMargins(dp(16), 0, dp(16), dp(16));
+    if (floatingGlass) barParams.setMargins(dp(16), 0, dp(16), dp(16));
     root.addView(bottomBar, barParams);
 
     // Edge-to-edge (targetSdk 35): keep content clear of the status bar and
@@ -351,7 +482,8 @@ public final class MainActivity extends Activity {
     root.setOnApplyWindowInsetsListener((view, insets) -> {
       contentHost.setPadding(0, insets.getSystemWindowInsetTop(), 0, 0);
       FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
-      params.bottomMargin = dp(16) + insets.getSystemWindowInsetBottom();
+      params.bottomMargin = (floatingGlass ? dp(16) : 0)
+          + insets.getSystemWindowInsetBottom();
       bottomBar.setLayoutParams(params);
       return insets;
     });
@@ -374,32 +506,40 @@ public final class MainActivity extends Activity {
     LinearLayout bar = new LinearLayout(this);
     bar.setOrientation(LinearLayout.HORIZONTAL);
     bar.setGravity(Gravity.BOTTOM);
+    if (!floatingGlass) {
+      bar.setBackgroundColor(colorBg);
+      bar.setPadding(dp(8), dp(4), dp(8), dp(4));
+      bar.setElevation(dp(8));
+    }
 
-    tabBar = new UiKit.GlassTabBar(this, theme, TAB_LABELS, TAB_ICONS);
+    tabBar = new UiKit.GlassTabBar(this, theme, TAB_LABELS, TAB_ICONS, floatingGlass);
     tabBar.setListener(index -> showTab(index, true));
     bar.addView(tabBar, new LinearLayout.LayoutParams(0, dp(64), 1f));
 
     View spacer = new View(this);
-    bar.addView(spacer, new LinearLayout.LayoutParams(dp(12), dp(64)));
+    bar.addView(spacer, new LinearLayout.LayoutParams(dp(floatingGlass ? 12 : 2), dp(64)));
 
     // Glass circle: chat glyph + LINE caption, accent-tinted glass.
     LinearLayout lineButton = new LinearLayout(this);
     lineButton.setOrientation(LinearLayout.VERTICAL);
     lineButton.setGravity(Gravity.CENTER);
-    lineButton.setBackground(new UiKit.GlassDrawable(colorAccent, theme, dp(32), this));
-    lineButton.setElevation(dp(14));
-    UiKit.capsuleOutline(lineButton, dp(32));
+    if (floatingGlass) {
+      lineButton.setBackground(new UiKit.GlassDrawable(colorAccent, theme, dp(32), this));
+      lineButton.setElevation(dp(14));
+      UiKit.capsuleOutline(lineButton, dp(32));
+    }
     lineButton.setClickable(true);
     lineButton.setContentDescription("開啟 LINE 看效果");
-    UiKit.IconView chatIcon = new UiKit.IconView(this, UiKit.ICON_CHAT, colorOnAccent);
+    UiKit.IconView chatIcon = new UiKit.IconView(this, UiKit.ICON_CHAT,
+        floatingGlass ? colorOnAccent : colorTitle);
     lineButton.addView(chatIcon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-    TextView lineLabel = text("LINE", 9, colorOnAccent, true);
+    TextView lineLabel = text("LINE", 11, floatingGlass ? colorOnAccent : colorTitle, true);
     lineLabel.setGravity(Gravity.CENTER);
     lineLabel.setIncludeFontPadding(false);
     lineButton.addView(lineLabel);
     lineButton.setOnClickListener(view -> openLine());
     UiKit.pressable(lineButton, 0.92f);
-    bar.addView(lineButton, new LinearLayout.LayoutParams(dp(64), dp(64)));
+    bar.addView(lineButton, new LinearLayout.LayoutParams(dp(floatingGlass ? 64 : 54), dp(64)));
     return bar;
   }
 
@@ -421,16 +561,22 @@ public final class MainActivity extends Activity {
     tabBar.setSelected(tab, animate);
     swapContent(tabPages[tab], animate, tab >= previousTab ? 1 : -1);
     refreshSummaries();
+    dashHandler.removeCallbacks(dashAutoRefresh);
+    if (tab == TAB_PERF) {
+      refreshDashboard();
+      dashHandler.postDelayed(dashAutoRefresh, 2000);
+    }
   }
 
   private void showDetail(int detail, int returnTab, boolean animate) {
+    dashHandler.removeCallbacks(dashAutoRefresh);
     currentDetail = detail;
     detailReturnTab = returnTab;
     swapContent(detailPages[detail], animate, 1);
     refreshSummaries();
   }
 
-  /** Page swap with a soft spring settle (fade + slight rise/slide). */
+  /** Page swap; click-zoom expands from the last tap, others spring-settle. */
   private void swapContent(View page, boolean animate, int direction) {
     if (page.getParent() instanceof ViewGroup) {
       ((ViewGroup) page.getParent()).removeView(page);
@@ -447,16 +593,77 @@ public final class MainActivity extends Activity {
       page.setScaleY(1f);
       return;
     }
+    if (EffectSettings.TRANSITION_CLICK_ZOOM.equals(
+            EffectSettings.normalizeTransition(transitionStyle))
+        && animSpeedPercent > 0) {
+      // Expand from where the finger tapped (row/icon), like the launcher
+      // morph in the user's video; pivot stays at the tap so returning to
+      // this page later shrinks back toward the same spot.
+      int w = contentHost.getWidth() > 0 ? contentHost.getWidth()
+          : getResources().getDisplayMetrics().widthPixels;
+      int h = contentHost.getHeight() > 0 ? contentHost.getHeight()
+          : getResources().getDisplayMetrics().heightPixels;
+      page.setPivotX(w * tapOriginX);
+      page.setPivotY(h * tapOriginY);
+      float start = clickZoomStartPercent / 100f;
+      page.setAlpha(0f);
+      page.setTranslationX(0f);
+      page.setTranslationY(0f);
+      page.setScaleX(start);
+      page.setScaleY(start);
+      page.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+      long duration = Math.max(120, Math.min(900,
+          Math.round(transitionDurationMs * 100.0 / Math.max(1, animSpeedPercent))));
+      page.animate().alpha(1f).scaleX(1f).scaleY(1f)
+          .setDuration(duration)
+          .setInterpolator(Motion.snappy())
+          .withEndAction(() -> page.setLayerType(View.LAYER_TYPE_NONE, null))
+          .start();
+      Motion.staggerIn(page, dp(14));
+      return;
+    }
     page.setAlpha(0f);
     page.setTranslationX(direction * dp(22));
     page.setTranslationY(dp(10));
-    page.setScaleX(0.985f);
-    page.setScaleY(0.985f);
+    float heroStart = heroMorphEnabled
+        ? 1f - 0.12f * (heroMorphPercent / 100f) : 0.985f;
+    page.setScaleX(heroStart);
+    page.setScaleY(heroStart);
     page.animate().alpha(1f).translationX(0f).translationY(0f)
         .scaleX(1f).scaleY(1f)
-        .setDuration(360)
-        .setInterpolator(new android.view.animation.OvershootInterpolator(0.85f))
+        .setDuration(Math.max(120, transitionDurationMs + 120))
+        .setInterpolator(Motion.snappy())
         .start();
+    // anime.js-style stagger: list rows cascade in under the page spring.
+    Motion.staggerIn(page, dp(14));
+  }
+
+  /** Records tap origin for click-zoom; never consumes the event. */
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent event) {
+    try {
+      int action = event.getActionMasked();
+      if (action == MotionEvent.ACTION_DOWN) {
+        tapDownX = event.getX();
+        tapDownY = event.getY();
+        tapDownTime = event.getEventTime();
+      } else if (action == MotionEvent.ACTION_UP) {
+        float dx = event.getX() - tapDownX;
+        float dy = event.getY() - tapDownY;
+        float slop = dp(24);
+        if (dx * dx + dy * dy < slop * slop
+            && event.getEventTime() - tapDownTime < 600) {
+          int w = getWindow().getDecorView().getWidth();
+          int h = getWindow().getDecorView().getHeight();
+          if (w > 0 && h > 0) {
+            tapOriginX = Math.max(0f, Math.min(1f, event.getX() / w));
+            tapOriginY = Math.max(0f, Math.min(1f, event.getY() / h));
+          }
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    return super.dispatchTouchEvent(event);
   }
 
   // ---- shared building blocks --------------------------------------------------
@@ -464,62 +671,222 @@ public final class MainActivity extends Activity {
   /** Scrollable page; bottom padding lets content slide under the glass bar. */
   private View pageScroll(LinearLayout content) {
     content.setOrientation(LinearLayout.VERTICAL);
-    content.setPadding(dp(18), dp(24), dp(18), dp(124));
-    ScrollView scroll = new ScrollView(this);
+    content.setPadding(dp(20), dp(12), dp(20), dp(40));
+    SmoothScrollView scroll = new SmoothScrollView(content);
     scroll.setFillViewport(true);
     scroll.setClipToPadding(false);
     scroll.setVerticalScrollBarEnabled(false);
+    scroll.setOverScrollMode(scrollOverscrollPercent <= 0
+        ? View.OVER_SCROLL_NEVER : View.OVER_SCROLL_ALWAYS);
     scroll.addView(content, new ScrollView.LayoutParams(
         ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
     return scroll;
   }
 
-  /** Large-title page header. The title alone carries the page: no eyebrow. */
+  /**
+   * 1.5.2 silky list scroll for every settings page. Scroll path is
+   * allocation-free: transforms lerp toward their target on Choreographer
+   * frames (smoothness + friction), rows use a hardware layer only while
+   * scrolling, and the frame guard degrades effect strength automatically
+   * when frames run long — smoothness first, effect second.
+   */
+  private final class SmoothScrollView extends ScrollView {
+    private final LinearLayout content;
+    private float[] smoothed = new float[0];
+    private boolean frameScheduled;
+    private long lastFrameNanos;
+    private float degrade = 1f;
+    private float edgePull;
+    private float lastTouchY;
+    private boolean touching;
+
+    SmoothScrollView(LinearLayout content) {
+      super(MainActivity.this);
+      this.content = content;
+    }
+
+    @Override
+    public void fling(int velocityY) {
+      // Friction = glide inertia: 100 stock, higher glides longer.
+      super.fling(Math.round(velocityY * scrollFrictionPercent / 100f));
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+      int action = event.getActionMasked();
+      if (action == MotionEvent.ACTION_DOWN) {
+        touching = true;
+        lastTouchY = event.getY();
+        edgePull = 0f;
+        content.animate().cancel();
+      } else if (action == MotionEvent.ACTION_MOVE && touching) {
+        float dy = event.getY() - lastTouchY;
+        lastTouchY = event.getY();
+        boolean atTop = getScrollY() <= 0;
+        boolean atBottom = content.getHeight() - getHeight() - getScrollY() <= 0;
+        if (scrollOverscrollPercent > 0
+            && ((atTop && dy > 0) || (atBottom && dy < 0) || edgePull != 0f)) {
+          edgePull += dy;
+          float rubber = (float) (Math.signum(edgePull)
+              * Math.pow(Math.abs(edgePull), 0.72)
+              * (scrollOverscrollPercent / 50f));
+          content.setTranslationY(Math.max(-dp(90), Math.min(dp(90), rubber)));
+        }
+      } else if (action == MotionEvent.ACTION_UP
+          || action == MotionEvent.ACTION_CANCEL) {
+        touching = false;
+        if (edgePull != 0f) {
+          edgePull = 0f;
+          content.animate().translationY(0f).setDuration(320)
+              .setInterpolator(Motion.snappy()).start();
+        }
+      }
+      return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+      super.onScrollChanged(x, y, oldX, oldY);
+      scheduleFrame();
+    }
+
+    private void scheduleFrame() {
+      if (frameScheduled) return;
+      if (listScrollEffect == null
+          || EffectSettings.LIST_SCROLL_NONE.equals(listScrollEffect)
+          || listScrollStrength <= 0) {
+        resetTransforms();
+        return;
+      }
+      frameScheduled = true;
+      Choreographer.getInstance().postFrameCallback(this::doFrame);
+    }
+
+    private void resetTransforms() {
+      for (int i = 0; i < content.getChildCount(); i++) {
+        View child = content.getChildAt(i);
+        child.setScaleX(1f); child.setScaleY(1f);
+        child.setAlpha(1f); child.setRotationX(0f);
+        if (child.getTranslationY() != 0f && !touching) child.setTranslationY(0f);
+        child.setLayerType(View.LAYER_TYPE_NONE, null);
+      }
+    }
+
+    private void doFrame(long frameNanos) {
+      frameScheduled = false;
+      // Frame guard: long gaps shrink the effect, clean frames restore it.
+      if (lastFrameNanos != 0 && scrollFrameGuard) {
+        long gapMs = (frameNanos - lastFrameNanos) / 1_000_000L;
+        if (gapMs > 34) degrade = Math.max(0.15f, degrade * 0.6f);
+        else if (gapMs < 20) degrade = Math.min(1f, degrade + 0.03f);
+      }
+      if (!scrollFrameGuard) degrade = 1f;
+      lastFrameNanos = frameNanos;
+      int count = content.getChildCount();
+      if (smoothed.length < count) smoothed = new float[count];
+      int viewport = getHeight();
+      if (viewport <= 0) return;
+      float strength = listScrollStrength / 100f * degrade;
+      // Lerp alpha: smoothness + friction both stretch the follow.
+      float alpha = Math.max(0.03f, Math.min(1f,
+          (1f - scrollSmoothPercent / 100f) * 100f
+              / Math.max(30, scrollFrictionPercent) * 1.6f));
+      int scrollY = getScrollY();
+      boolean unsettled = false;
+      for (int i = 0; i < count; i++) {
+        View child = content.getChildAt(i);
+        float centre = child.getTop() + child.getHeight() / 2f - scrollY;
+        float signed = (centre - viewport / 2f) / (viewport / 2f);
+        float target = Math.max(-1f, Math.min(1f, signed));
+        float cur = smoothed[i] + (target - smoothed[i]) * alpha;
+        smoothed[i] = cur;
+        if (Math.abs(target - cur) > 0.002f) unsettled = true;
+        float distance = Math.abs(cur);
+        if (child.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+          child.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
+        child.setScaleX(1f); child.setScaleY(1f);
+        child.setAlpha(1f); child.setRotationX(0f);
+        if (!touching && edgePull == 0f) child.setTranslationY(0f);
+        switch (listScrollEffect) {
+          case EffectSettings.LIST_SCROLL_SCALE: {
+            float scale = 1f - 0.10f * strength * distance;
+            child.setScaleX(scale); child.setScaleY(scale);
+            break;
+          }
+          case EffectSettings.LIST_SCROLL_FADE:
+            child.setAlpha(1f - 0.55f * strength * distance);
+            break;
+          case EffectSettings.LIST_SCROLL_TILT:
+            child.setCameraDistance(viewport * 4f);
+            child.setRotationX(10f * strength * cur);
+            break;
+          case EffectSettings.LIST_SCROLL_PARALLAX:
+            child.setTranslationY(-cur * dp(26) * strength);
+            break;
+          default:
+            break;
+        }
+      }
+      if (unsettled) scheduleFrame();
+      else {
+        // Settled: drop hardware layers so idle pages cost no extra memory.
+        for (int i = 0; i < count; i++) {
+          content.getChildAt(i).setLayerType(View.LAYER_TYPE_NONE, null);
+        }
+        lastFrameNanos = 0;
+      }
+    }
+  }
+
+  /** Knot-style header: plain back chevron + 22sp title, gray subtitle. */
   private View pageHeader(String title, String subtitle) {
     LinearLayout header = new LinearLayout(this);
     header.setOrientation(LinearLayout.VERTICAL);
-    header.setPadding(dp(4), dp(8), dp(4), dp(22));
-    header.addView(text(title, UiKit.TEXT_DISPLAY, colorTitle, true));
+    header.setPadding(0, dp(8), 0, dp(8));
+    LinearLayout bar = new LinearLayout(this);
+    bar.setOrientation(LinearLayout.HORIZONTAL);
+    bar.setGravity(Gravity.CENTER_VERTICAL);
+    bar.setMinimumHeight(dp(48));
+    UiKit.IconView back = new UiKit.IconView(this, UiKit.ICON_CHEVRON_LEFT, colorTitle);
+    back.setClickable(true);
+    back.setContentDescription("返回");
+    back.setOnClickListener(view -> showTab(TAB_HOME, true));
+    bar.addView(back, new LinearLayout.LayoutParams(dp(28), dp(28)));
+    TextView titleView = text(title, 22, colorTitle, true);
+    titleView.setPadding(dp(8), 0, 0, 0);
+    bar.addView(titleView);
+    header.addView(bar);
     if (subtitle != null) {
-      TextView sub = text(subtitle, UiKit.TEXT_BODY, colorMuted, false);
-      sub.setPadding(0, dp(6), 0, 0);
+      TextView sub = text(subtitle, UiKit.TEXT_LABEL, colorMuted, false);
+      sub.setPadding(dp(36), dp(2), 0, 0);
       sub.setLineSpacing(0, 1.35f);
       header.addView(sub);
     }
     return header;
   }
 
-  /** Detail header: glass circle back button + title. Back returns to its tab. */
+  /** Detail header: same Knot row, back returns to its category list. */
   private View detailHeader(String title, String subtitle) {
     LinearLayout header = new LinearLayout(this);
     header.setOrientation(LinearLayout.VERTICAL);
-    header.setPadding(dp(0), dp(0), dp(0), dp(22));
+    header.setPadding(0, dp(8), 0, dp(8));
     LinearLayout bar = new LinearLayout(this);
     bar.setOrientation(LinearLayout.HORIZONTAL);
     bar.setGravity(Gravity.CENTER_VERTICAL);
-    FrameLayout back = new FrameLayout(this);
-    back.setBackground(new UiKit.GlassDrawable(theme, dp(24), this));
-    back.setElevation(dp(8));
-    UiKit.capsuleOutline(back, dp(24));
+    bar.setMinimumHeight(dp(48));
+    UiKit.IconView back = new UiKit.IconView(this, UiKit.ICON_CHEVRON_LEFT, colorTitle);
     back.setClickable(true);
     back.setContentDescription("返回");
-    UiKit.IconView chevron = new UiKit.IconView(this, UiKit.ICON_CHEVRON_LEFT, colorTitle);
-    FrameLayout.LayoutParams chevronParams = new FrameLayout.LayoutParams(dp(22), dp(22));
-    chevronParams.gravity = Gravity.CENTER;
-    back.addView(chevron, chevronParams);
     back.setOnClickListener(view -> showTab(detailReturnTab, true));
-    UiKit.pressable(back, 0.9f);
-    bar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
-    TextView backLabel = text("返回", UiKit.TEXT_BODY, colorTitle, true);
-    backLabel.setPadding(dp(10), 0, 0, 0);
-    bar.addView(backLabel);
+    bar.addView(back, new LinearLayout.LayoutParams(dp(28), dp(28)));
+    TextView titleView = text(title, 22, colorTitle, true);
+    titleView.setPadding(dp(8), 0, 0, 0);
+    bar.addView(titleView);
     header.addView(bar);
-    TextView titleView = text(title, UiKit.TEXT_DISPLAY, colorTitle, true);
-    titleView.setPadding(dp(4), dp(16), 0, 0);
-    header.addView(titleView);
     if (subtitle != null) {
-      TextView sub = text(subtitle, UiKit.TEXT_BODY, colorMuted, false);
-      sub.setPadding(dp(4), dp(6), 0, 0);
+      TextView sub = text(subtitle, UiKit.TEXT_LABEL, colorMuted, false);
+      sub.setPadding(dp(36), dp(2), 0, 0);
       sub.setLineSpacing(0, 1.35f);
       header.addView(sub);
     }
@@ -534,10 +901,8 @@ public final class MainActivity extends Activity {
   private LinearLayout card() {
     LinearLayout card = new LinearLayout(this);
     card.setOrientation(LinearLayout.VERTICAL);
-    card.setPadding(dp(20), dp(18), dp(20), dp(18));
-    card.setBackground(UiKit.rounded(colorSurface, dp(UiKit.RADIUS_CARD),
-        theme.cardStroke, Math.max(1, dp(1))));
-    card.setElevation(dp(1));
+    card.setPadding(0, dp(4), 0, dp(4));
+    card.setElevation(0);
     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
     params.topMargin = dp(14);
@@ -553,10 +918,10 @@ public final class MainActivity extends Activity {
   private LinearLayout quietGroup() {
     LinearLayout group = new LinearLayout(this);
     group.setOrientation(LinearLayout.VERTICAL);
-    group.setPadding(dp(4), 0, dp(4), 0);
+    group.setPadding(0, dp(4), 0, dp(4));
     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    params.topMargin = dp(30);
+    params.topMargin = dp(14);
     group.setLayoutParams(params);
     return group;
   }
@@ -566,13 +931,13 @@ public final class MainActivity extends Activity {
     LinearLayout card = new LinearLayout(this);
     card.setOrientation(LinearLayout.VERTICAL);
     card.setPadding(dp(16), dp(16), dp(16), dp(16));
-    card.setBackground(UiKit.rounded(theme.surfaceContainerLow, dp(UiKit.RADIUS_SUBCARD),
-        theme.cardStroke, Math.max(1, dp(1))));
+    card.setBackground(UiKit.rounded(colorSurfaceVariant,
+        dp(UiKit.RADIUS_SUBCARD), 0, 0));
     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
     params.topMargin = dp(12);
     card.setLayoutParams(params);
-    if (title != null) card.addView(text(title, UiKit.TEXT_HEADLINE, colorTitle, true));
+    if (title != null) card.addView(text(title, 13, theme.section, false));
     if (subtitle != null) {
       TextView sub = text(subtitle, UiKit.TEXT_LABEL, colorMuted, false);
       sub.setPadding(0, dp(3), 0, dp(6));
@@ -592,8 +957,8 @@ public final class MainActivity extends Activity {
   }
 
   private TextView sectionLabel(String label) {
-    TextView view = text(label, UiKit.TEXT_LABEL, colorText, true);
-    view.setPadding(0, dp(20), 0, dp(8));
+    TextView view = text(label, 13, theme.section, false);
+    view.setPadding(0, dp(28), 0, dp(8));
     view.setLineSpacing(0, 1.3f);
     return view;
   }
@@ -618,14 +983,9 @@ public final class MainActivity extends Activity {
   /** Icon medallion used by menu rows and quick tiles. */
   private FrameLayout iconMedallion(int iconKind, int tint, int sizeDp, int iconDp) {
     FrameLayout medallion = new FrameLayout(this);
-    GradientDrawable bg = new GradientDrawable();
-    bg.setShape(GradientDrawable.OVAL);
-    int familyTint = ThemeColors.mix(tint, colorAccent, 0.38f);
-    bg.setColor(ThemeColors.withAlpha(
-        ThemeColors.mix(colorPrimaryContainer, familyTint, darkMode ? 0.34f : 0.26f), 235));
-    medallion.setBackground(bg);
-    UiKit.IconView icon = new UiKit.IconView(this, iconKind,
-        ThemeColors.mix(familyTint, colorTitle, darkMode ? 0.12f : 0.22f));
+    // NPatch rows use a plain glyph, not a coloured medallion.
+    int familyTint = ThemeColors.mix(tint, colorTitle, 0.68f);
+    UiKit.IconView icon = new UiKit.IconView(this, iconKind, familyTint);
     FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(iconDp), dp(iconDp));
     params.gravity = Gravity.CENTER;
     medallion.addView(icon, params);
@@ -639,17 +999,18 @@ public final class MainActivity extends Activity {
     LinearLayout row = new LinearLayout(this);
     row.setOrientation(LinearLayout.HORIZONTAL);
     row.setGravity(Gravity.CENTER_VERTICAL);
-    row.setMinimumHeight(dp(72));
-    row.setPadding(dp(8), dp(12), dp(4), dp(12));
+    row.setLayoutParams(new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    row.setMinimumHeight(dp(62));
+    row.setPadding(0, dp(12), 0, dp(12));
     row.setBackground(new RippleDrawable(
         ColorStateList.valueOf(colorPrimaryContainer), null,
         UiKit.rounded(Color.WHITE, dp(UiKit.RADIUS_TILE), 0, 0)));
     row.setClickable(true);
-    row.addView(iconMedallion(iconKind, tint, 48, 25));
     LinearLayout texts = new LinearLayout(this);
     texts.setOrientation(LinearLayout.VERTICAL);
-    texts.setPadding(dp(16), 0, dp(8), 0);
-    texts.addView(text(title, UiKit.TEXT_BODY, colorText, true));
+    texts.setPadding(0, 0, dp(8), 0);
+    texts.addView(text(title, UiKit.TEXT_BODY, colorText, false));
     summary.setTextSize(UiKit.TEXT_LABEL);
     summary.setTextColor(colorMuted);
     summary.setPadding(0, dp(3), 0, 0);
@@ -674,11 +1035,13 @@ public final class MainActivity extends Activity {
     LinearLayout row = new LinearLayout(this);
     row.setOrientation(LinearLayout.HORIZONTAL);
     row.setGravity(Gravity.CENTER_VERTICAL);
-    row.setMinimumHeight(dp(56));
-    row.setPadding(0, dp(6), 0, dp(6));
+    row.setLayoutParams(new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    row.setMinimumHeight(dp(62));
+    row.setPadding(0, dp(10), 0, dp(10));
     LinearLayout texts = new LinearLayout(this);
     texts.setOrientation(LinearLayout.VERTICAL);
-    texts.addView(text(label, UiKit.TEXT_BODY, colorText, true));
+    texts.addView(text(label, UiKit.TEXT_BODY, colorText, false));
     if (desc != null && !desc.isEmpty()) {
       TextView d = text(desc, UiKit.TEXT_LABEL, colorMuted, false);
       d.setPadding(0, dp(2), dp(10), 0);
@@ -689,13 +1052,19 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
     sw.setChecked(checked);
     sw.setShowText(false);
+    sw.setMinimumWidth(dp(58));
+    sw.setMinimumHeight(dp(40));
     sw.setThumbTintList(new ColorStateList(
         new int[][] {{android.R.attr.state_checked}, {}},
         new int[] {colorOnAccent, darkMode ? Color.rgb(160, 140, 152) : Color.WHITE}));
     sw.setTrackTintList(new ColorStateList(
         new int[][] {{android.R.attr.state_checked}, {}},
         new int[] {colorAccent, colorSurfaceVariant}));
-    sw.setOnCheckedChangeListener((button, isChecked) -> listener.onChecked(isChecked));
+    sw.setOnCheckedChangeListener((button, isChecked) -> {
+      Motion.pop(sw);
+      sw.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+      listener.onChecked(isChecked);
+    });
     row.addView(sw);
     row.setOnClickListener(view -> sw.toggle());
     UiKit.pressable(row, 0.99f);
@@ -709,7 +1078,7 @@ public final class MainActivity extends Activity {
     button.setTextColor(colorOnAccent);
     button.setBackground(new RippleDrawable(
         ColorStateList.valueOf(Color.argb(60, 255, 255, 255)),
-        UiKit.rounded(colorAccent, dp(18), 0, 0),
+        UiKit.rounded(colorAccent, dp(10), 0, 0),
         null));
     button.setMinimumHeight(dp(54));
     UiKit.pressable(button, 0.96f);
@@ -718,11 +1087,10 @@ public final class MainActivity extends Activity {
   private void styleTonalButton(Button button) {
     button.setAllCaps(false);
     button.setTextSize(UiKit.TEXT_BODY);
-    button.setTextColor(colorOnPrimaryContainer);
+    button.setTextColor(colorText);
     button.setBackground(new RippleDrawable(
         ColorStateList.valueOf(colorPrimaryContainer),
-        UiKit.rounded(theme.secondaryContainer, dp(18),
-            theme.cardStroke, Math.max(1, dp(1))),
+        UiKit.rounded(colorSurfaceVariant, dp(10), 0, 0),
         null));
     button.setMinimumHeight(dp(52));
     UiKit.pressable(button, 0.96f);
@@ -745,40 +1113,79 @@ public final class MainActivity extends Activity {
 
   private SeekBar addSlider(LinearLayout root, String label, int min, int max, int initial,
       TextView valueView, SliderListener listener) {
+    return addSliderUnit(root, label, min, max, initial, "%", valueView, listener);
+  }
+
+  private SeekBar addSliderUnit(LinearLayout root, String label, int min, int max,
+      int initial, String unit, TextView valueView, SliderListener listener) {
     LinearLayout header = new LinearLayout(this);
     header.setOrientation(LinearLayout.HORIZONTAL);
     header.setGravity(Gravity.CENTER_VERTICAL);
     header.setPadding(0, dp(16), 0, 0);
     header.addView(text(label, UiKit.TEXT_BODY, colorText, true),
         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-    valueView.setText(initial + "%");
+    valueView.setText(initial + unit);
     valueView.setTextSize(UiKit.TEXT_LABEL);
     valueView.setTypeface(Typeface.DEFAULT_BOLD);
     valueView.setTextColor(colorTitle);
-    valueView.setBackground(UiKit.rounded(theme.secondaryContainer, dp(999), 0, 0));
-    valueView.setPadding(dp(12), dp(4), dp(12), dp(4));
+    valueView.setPadding(dp(12), dp(4), 0, dp(4));
     header.addView(valueView);
     root.addView(header);
 
     SeekBar seek = new SeekBar(this);
-    seek.setMinimumHeight(dp(48));
-    seek.setProgressTintList(ColorStateList.valueOf(colorAccent));
-    seek.setThumbTintList(ColorStateList.valueOf(colorAccent));
-    seek.setProgressBackgroundTintList(ColorStateList.valueOf(colorSurfaceVariant));
+    seek.setMinimumHeight(dp(52));
+    seek.setPadding(dp(4), 0, dp(4), 0);
+    // NPatch thick pill slider: tall rounded track, white thumb inside accent.
+    android.graphics.drawable.ShapeDrawable trackShape =
+        new android.graphics.drawable.ShapeDrawable(
+            new android.graphics.drawable.shapes.RoundRectShape(
+                new float[] {dp(18), dp(18), dp(18), dp(18), dp(18), dp(18), dp(18), dp(18)},
+                null, null));
+    trackShape.getPaint().setColor(colorSurfaceVariant);
+    trackShape.setIntrinsicHeight(dp(34));
+    android.graphics.drawable.ShapeDrawable fillShape =
+        new android.graphics.drawable.ShapeDrawable(
+            new android.graphics.drawable.shapes.RoundRectShape(
+                new float[] {dp(18), dp(18), dp(18), dp(18), dp(18), dp(18), dp(18), dp(18)},
+                null, null));
+    fillShape.getPaint().setColor(colorAccent);
+    fillShape.setIntrinsicHeight(dp(34));
+    android.graphics.drawable.ClipDrawable fillClip =
+        new android.graphics.drawable.ClipDrawable(fillShape, Gravity.START,
+            android.graphics.drawable.ClipDrawable.HORIZONTAL);
+    android.graphics.drawable.LayerDrawable layers =
+        new android.graphics.drawable.LayerDrawable(
+            new android.graphics.drawable.Drawable[] {trackShape, fillClip});
+    layers.setId(0, android.R.id.background);
+    layers.setId(1, android.R.id.progress);
+    seek.setProgressDrawable(layers);
+    GradientDrawable thumb = new GradientDrawable();
+    thumb.setShape(GradientDrawable.OVAL);
+    thumb.setColor(Color.WHITE);
+    thumb.setStroke(Math.max(1, dp(1)), ThemeColors.withAlpha(colorOutline, 160));
+    thumb.setSize(dp(30), dp(30));
+    seek.setThumb(thumb);
+    seek.setSplitTrack(false);
     seek.setMax(max - min);
     seek.setProgress(initial - min);
     seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
       @Override
       public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
         int value = min + progress;
-        valueView.setText(value + "%");
+        valueView.setText(value + unit);
         listener.onValue(value);
         if (fromUser) applySettings(false);
       }
 
-      @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+      @Override public void onStartTrackingTouch(SeekBar seekBar) {
+        valueView.animate().cancel();
+        valueView.animate().scaleX(1.18f).scaleY(1.18f)
+            .setDuration(Motion.PRESS_DOWN_MS).setInterpolator(Motion.snappy()).start();
+      }
 
       @Override public void onStopTrackingTouch(SeekBar seekBar) {
+        valueView.animate().scaleX(1f).scaleY(1f)
+            .setDuration(Motion.PRESS_UP_MS).setInterpolator(Motion.press()).start();
         applySettings(true);
       }
     });
@@ -795,7 +1202,8 @@ public final class MainActivity extends Activity {
     FrameLayout frame = new FrameLayout(this);
     GradientDrawable bg = new GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
-        new int[] {theme.nightPlumSoft, theme.nightPlum});
+        amoled ? new int[] {Color.BLACK, Color.BLACK}
+            : new int[] {theme.nightPlumSoft, theme.nightPlum});
     bg.setCornerRadius(dp(24));
     bg.setStroke(Math.max(1, dp(1)), Color.argb(56, 255, 255, 255));
     frame.setBackground(bg);
@@ -851,39 +1259,382 @@ public final class MainActivity extends Activity {
 
   // ---- 首頁 ----------------------------------------------------------------------
 
+
+  // ---- 1.1.0 Morphe/NPatch-style helpers ------------------------------------
+  // Card list + status marks, settings search, time greeting, accent picker.
+  // Short paths: search jumps straight to the owning tab/detail.
+
+  private String greetingText() {
+    int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+    if (hour < 5) return "夜深了，還沒睡嗎";
+    if (hour < 11) return "早安，今天想飄什麼";
+    if (hour < 14) return "午安，休息一下";
+    if (hour < 18) return "下午好";
+    if (hour < 23) return "晚安，今天過得好嗎";
+    return "夜深了，早點休息";
+  }
+
+  /** Small status chip: dot + label, accent-tinted when on, quiet when off. */
+  private TextView statusChip() {
+    TextView chip = text("", UiKit.TEXT_CAPTION, colorOnPrimaryContainer, true);
+    chip.setPadding(dp(10), dp(3), dp(10), dp(3));
+    chip.setSingleLine(true);
+    return chip;
+  }
+
+  private void setChip(TextView chip, boolean on, String label) {
+    chip.setText((on ? "● " : "○ ") + label);
+    chip.setTextColor(on ? colorOnPrimaryContainer : colorMuted);
+    chip.setBackground(UiKit.rounded(
+        on ? colorPrimaryContainer : theme.surfaceContainerLow, dp(999),
+        theme.cardStroke, Math.max(1, dp(1))));
+  }
+
+  private static final String[][] SEARCH_INDEX = {
+      {"飄落效果", "櫻花 雪花 楓葉 雨 愛心 星星 泡泡 螢火蟲 銀杏 紙片 大小 速度 密度 頁面 季節", "tab1"},
+      {"聊天室分類", "分類 家人 工作 朋友 重要 未讀 原生 群組 指派", "tab2"},
+      {"效能儀表板", "效能 電池 記憶體 卡頓 Root 耗電 溫度", "tab3"},
+      {"動畫設定", "動畫 iOS 轉場 立方體 翻頁 門開 堆疊 流星 右滑返回 速度 貼圖 彈跳", "detail0"},
+      {"外觀", "外觀 Material You 取色 accent 顏色 主題 玻璃 AMOLED 純黑 流星 星空", "detail1"},
+      {"探測與診斷", "診斷 效能報告 守護 重啟 LINE 崩潰 手機報告", "detail2"},
+      {"使用說明", "說明 NPatch 安裝 更新 keystore", "detail3"},
+      {"備份", "備份 匯出 匯入 JSON 還原", "detail4"},
+      {"關於", "關於 更新 版本 GitHub", "detail6"},
+      {"其他", "其他 診斷 說明 恢復預設", "detail5"},
+  };
+
+  /** Settings search (Morphe-style): type, tap a result, land on its page. */
+  private View buildSettingsSearch(int returnTab) {
+    LinearLayout wrap = new LinearLayout(this);
+    wrap.setOrientation(LinearLayout.VERTICAL);
+    EditText input = new EditText(this);
+    input.setHint("搜尋設定...");
+    input.setSingleLine(true);
+    input.setTextColor(colorText);
+    input.setHintTextColor(colorMuted);
+    input.setTextSize(UiKit.TEXT_BODY);
+    input.setMinimumHeight(dp(52));
+    input.setPadding(dp(18), dp(8), dp(18), dp(8));
+    input.setBackground(UiKit.rounded(colorSurfaceVariant, dp(999), 0, 0));
+    wrap.addView(input);
+    LinearLayout results = new LinearLayout(this);
+    results.setOrientation(LinearLayout.VERTICAL);
+    wrap.addView(results);
+    input.addTextChangedListener(new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+      @Override public void onTextChanged(CharSequence c, int a, int b, int d) {}
+      @Override public void afterTextChanged(Editable e) {
+        results.removeAllViews();
+        String q = e.toString().trim().toLowerCase();
+        if (q.isEmpty()) return;
+        int shown = 0;
+        for (String[] entry : SEARCH_INDEX) {
+          if (shown >= 5) break;
+          if (!(entry[0] + " " + entry[1]).toLowerCase().contains(q)) continue;
+          shown++;
+          LinearLayout hit = new LinearLayout(MainActivity.this);
+          hit.setOrientation(LinearLayout.HORIZONTAL);
+          hit.setGravity(Gravity.CENTER_VERTICAL);
+          hit.setPadding(0, dp(14), 0, dp(14));
+          hit.setLayoutParams(new LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+          hit.addView(text(entry[0], UiKit.TEXT_BODY, colorText, false),
+              new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+          hit.addView(new UiKit.IconView(MainActivity.this, UiKit.ICON_CHEVRON_RIGHT, colorMuted),
+              new LinearLayout.LayoutParams(dp(20), dp(20)));
+          hit.setClickable(true);
+          String dest = entry[2];
+          hit.setOnClickListener(view -> {
+            if (dest.startsWith("detail")) {
+              showDetail(Integer.parseInt(dest.substring(6)), returnTab, true);
+            } else {
+              showTab(Integer.parseInt(dest.substring(3)), true);
+            }
+          });
+          UiKit.pressable(hit, 0.98f);
+          results.addView(hit);
+        }
+        if (shown == 0) {
+          TextView none = text("找不到「" + q + "」，換個關鍵字試試",
+              UiKit.TEXT_LABEL, colorMuted, false);
+          none.setPadding(dp(18), dp(10), 0, 0);
+          results.addView(none);
+        }
+      }
+    });
+    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    params.topMargin = dp(14);
+    wrap.setLayoutParams(params);
+    return wrap;
+  }
+
+  private String accentName(int color) {
+    if (color == 0) return "櫻花粉";
+    if (color == ACCENT_GOLD) return "月光金";
+    if (color == ACCENT_BLUE) return "夜空藍";
+    if (color == ACCENT_GREEN) return "新芽綠";
+    return "自訂色";
+  }
+
+  private static final int ACCENT_GOLD = Color.rgb(201, 150, 62);
+  private static final int ACCENT_BLUE = Color.rgb(62, 116, 201);
+  private static final int ACCENT_GREEN = Color.rgb(52, 168, 110);
+
+  private void applyAccent(int color, int returnTab, int returnDetail) {
+    accentColor = color;
+    applySettings(true);
+    getIntent().putExtra("tab", returnTab);
+    if (returnDetail >= 0) getIntent().putExtra("detail", returnDetail);
+    else getIntent().removeExtra("detail");
+    getIntent().removeExtra("page");
+    recreate();
+  }
+
+  /** Custom accent: simple HSV sliders with live preview (Morphe picker idea). */
+  private void showAccentPicker() {
+    float[] hsv = new float[3];
+    Color.colorToHSV(accentColor != 0 ? accentColor : colorAccent, hsv);
+    LinearLayout body = new LinearLayout(this);
+    body.setOrientation(LinearLayout.VERTICAL);
+    body.setPadding(dp(22), dp(10), dp(22), dp(4));
+    View preview = new View(this);
+    preview.setLayoutParams(new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
+    body.addView(preview);
+    String[] labels = {"色相", "飽和", "明度"};
+    int[] maxes = {360, 100, 100};
+    for (int i = 0; i < 3; i++) {
+      final int idx = i;
+      body.addView(sectionLabel(labels[i]));
+      SeekBar seek = new SeekBar(this);
+      seek.setMax(maxes[i]);
+      seek.setProgress(idx == 0 ? (int) hsv[0] : (int) (hsv[idx] * 100));
+      seek.setProgressTintList(ColorStateList.valueOf(colorAccent));
+      seek.setThumbTintList(ColorStateList.valueOf(colorAccent));
+      seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+          hsv[idx] = idx == 0 ? progress : progress / 100f;
+          preview.setBackground(UiKit.rounded(Color.HSVToColor(hsv), dp(16), 0, 0));
+        }
+        @Override public void onStartTrackingTouch(SeekBar bar) {}
+        @Override public void onStopTrackingTouch(SeekBar bar) {}
+      });
+      body.addView(seek);
+    }
+    preview.setBackground(UiKit.rounded(Color.HSVToColor(hsv), dp(16), 0, 0));
+    new AlertDialog.Builder(this)
+        .setTitle("自訂 accent 顏色")
+        .setView(body)
+        .setNegativeButton("取消", null)
+        .setPositiveButton("套用", (dialog, which) ->
+            applyAccent(Color.HSVToColor(hsv), TAB_MORE, DETAIL_APPEARANCE))
+        .show();
+  }
+
+  /** Peach status banner, after NPatch's Shizuku warning card. */
+  private View buildHomeBanner() {
+    LinearLayout banner = new LinearLayout(this);
+    banner.setOrientation(LinearLayout.HORIZONTAL);
+    banner.setGravity(Gravity.CENTER_VERTICAL);
+    banner.setPadding(dp(20), dp(18), dp(20), dp(18));
+    banner.setBackground(UiKit.rounded(theme.warningBg, dp(UiKit.RADIUS_CARD), 0, 0));
+    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    params.topMargin = dp(22);
+    banner.setLayoutParams(params);
+    FrameLayout badge = new FrameLayout(this);
+    GradientDrawable badgeBg = new GradientDrawable();
+    badgeBg.setShape(GradientDrawable.OVAL);
+    badgeBg.setColor(ThemeColors.withAlpha(theme.warningText, darkMode ? 52 : 42));
+    badge.setBackground(badgeBg);
+    UiKit.IconView icon = new UiKit.IconView(this, UiKit.ICON_PULSE, theme.warningText);
+    FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(dp(26), dp(26));
+    iconParams.gravity = Gravity.CENTER;
+    badge.addView(icon, iconParams);
+    banner.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(52)));
+    LinearLayout texts = new LinearLayout(this);
+    texts.setOrientation(LinearLayout.VERTICAL);
+    texts.setPadding(dp(16), 0, 0, 0);
+    texts.addView(text(perfGuardEnabled ? "效能守護已開啟" : "效能守護未開啟",
+        UiKit.TEXT_HEADLINE, theme.warningText, true));
+    TextView sub = text(perfGuardEnabled
+            ? "記憶體壓力時自動清快取，飄落照常；背景過高時自動重啟 LINE。"
+            : "可在效能頁開啟，緩解 LINE 用久變卡。",
+        UiKit.TEXT_LABEL, colorText, false);
+    sub.setPadding(0, dp(3), 0, 0);
+    sub.setLineSpacing(0, 1.3f);
+    texts.addView(sub);
+    banner.addView(texts, new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    banner.setClickable(true);
+    banner.setOnClickListener(view -> showTab(TAB_PERF, true));
+    UiKit.pressable(banner, 0.985f);
+    return banner;
+  }
+
+  /** Two NPatch stat cards: small label, arrow, one big number/value. */
+  private View buildHomeStats() {
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    rowParams.topMargin = dp(14);
+    row.setLayoutParams(rowParams);
+    homeStatEffect = new TextView(this);
+    homeStatCategories = new TextView(this);
+    row.addView(statCard("飄落效果", homeStatEffect, view -> showTab(TAB_EFFECT, true)),
+        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    View gap = new View(this);
+    row.addView(gap, new LinearLayout.LayoutParams(dp(14), 1));
+    row.addView(statCard("聊天室分類", homeStatCategories,
+        view -> showTab(TAB_CATEGORY, true)),
+        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    return row;
+  }
+
+  private View statCard(String label, TextView value, View.OnClickListener action) {
+    LinearLayout card = new LinearLayout(this);
+    card.setOrientation(LinearLayout.VERTICAL);
+    card.setPadding(dp(20), dp(18), dp(20), dp(18));
+    card.setBackground(UiKit.rounded(colorSurface, dp(UiKit.RADIUS_CARD), 0, 0));
+    LinearLayout top = new LinearLayout(this);
+    top.setOrientation(LinearLayout.HORIZONTAL);
+    top.setGravity(Gravity.CENTER_VERTICAL);
+    top.setLayoutParams(new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    top.addView(text(label, UiKit.TEXT_BODY, colorMuted, false),
+        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    UiKit.IconView arrow = new UiKit.IconView(this, UiKit.ICON_CHEVRON_RIGHT, colorMuted);
+    top.addView(arrow, new LinearLayout.LayoutParams(dp(20), dp(20)));
+    card.addView(top);
+    value.setTextSize(32);
+    value.setTypeface(Typeface.DEFAULT_BOLD);
+    value.setTextColor(colorTitle);
+    value.setSingleLine(true);
+    value.setPadding(0, dp(8), 0, 0);
+    card.addView(value);
+    card.setClickable(true);
+    card.setOnClickListener(action);
+    UiKit.pressable(card, 0.98f);
+    return card;
+  }
+
+  private String lineVersionName() {
+    try {
+      return getPackageManager().getPackageInfo(EffectSettings.LINE_PACKAGE, 0).versionName;
+    } catch (Throwable ignored) {
+      return "未安裝";
+    }
+  }
+
+  private View infoRow(String label, String value) {
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.VERTICAL);
+    row.setPadding(0, dp(9), 0, dp(9));
+    row.addView(text(label, UiKit.TEXT_BODY, colorText, false));
+    TextView valueView = text(value, UiKit.TEXT_LABEL, colorMuted, false);
+    valueView.setPadding(0, dp(2), 0, 0);
+    row.addView(valueView);
+    return row;
+  }
+
+  /** NPatch info list: label over value, one grouped card. */
+  private LinearLayout buildHomeInfoCard() {
+    LinearLayout card = card();
+    card.addView(infoRow("Sakura 版本", appVersionName()));
+    card.addView(infoRow("LINE 版本", lineVersionName()));
+    card.addView(infoRow("系統版本", android.os.Build.VERSION.RELEASE
+        + " (API " + android.os.Build.VERSION.SDK_INT + ")"));
+    card.addView(infoRow("裝置", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL));
+    card.addView(infoRow("系統架構",
+        android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : ""));
+    return card;
+  }
+
   private View buildHomePage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(buildHomeHero());
+    TextView homeTitle = text("模組設定", 22, colorTitle, true);
+    homeTitle.setPadding(0, dp(16), 0, dp(4));
+    root.addView(homeTitle);
+    root.addView(buildSettingsSearch(TAB_HOME));
     onboardingCard = buildOnboardingCard();
     root.addView(onboardingCard);
 
-    // Status as quiet list rows under the hero, not another card.
-    LinearLayout status = quietGroup();
-    TextView statusTitle = text("目前狀態", UiKit.TEXT_HEADLINE, colorTitle, true);
-    statusTitle.setPadding(dp(8), 0, 0, dp(4));
-    status.addView(statusTitle);
+    root.addView(sectionLabel("模組設定"));
     homeEffectValue = new TextView(this);
     homeCategoryValue = new TextView(this);
-    homeTranslateValue = new TextView(this);
     homeAnimValue = new TextView(this);
-    status.addView(statusRow(UiKit.ICON_EFFECT, EFFECT_TINTS[0], "飄落效果",
+    homeAppearanceValue = new TextView(this);
+    homeDiagValue = new TextView(this);
+    root.addView(menuRow(UiKit.ICON_EFFECT, EFFECT_TINTS[0], "效果",
         homeEffectValue, view -> showTab(TAB_EFFECT, true)));
-    status.addView(divider(68));
-    status.addView(statusRow(UiKit.ICON_FOLDER, Color.rgb(84, 150, 110), "聊天室分類",
+    root.addView(menuRow(UiKit.ICON_FOLDER, EFFECT_TINTS[0], "分類",
         homeCategoryValue, view -> showTab(TAB_CATEGORY, true)));
-    status.addView(divider(68));
-    status.addView(statusRow(UiKit.ICON_TRANSLATE, Color.rgb(70, 140, 200), "AI 翻譯",
-        homeTranslateValue, view -> showTab(TAB_TRANSLATE, true)));
-    status.addView(divider(68));
-    status.addView(statusRow(UiKit.ICON_ANIMATION, Color.rgb(150, 104, 180), "動畫",
+    root.addView(menuRow(UiKit.ICON_ANIMATION, EFFECT_TINTS[0], "動畫",
         homeAnimValue, view -> showDetail(DETAIL_ANIMATION, TAB_HOME, true)));
-    root.addView(status);
+    TextView perfSummary = text("電池、記憶體、LINE 卡頓與 Root 工具",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_PULSE, EFFECT_TINTS[0], "效能",
+        perfSummary, view -> showTab(TAB_PERF, true)));
+    root.addView(menuRow(UiKit.ICON_PALETTE, EFFECT_TINTS[0], "外觀",
+        homeAppearanceValue,
+        view -> showDetail(DETAIL_APPEARANCE, TAB_HOME, true)));
+    TextView backupSummary = text("匯出或匯入設定 JSON", UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_BOOK, EFFECT_TINTS[0], "備份",
+        backupSummary, view -> showDetail(DETAIL_BACKUP, TAB_HOME, true)));
+    root.addView(menuRow(UiKit.ICON_MORE, EFFECT_TINTS[0], "其他",
+        homeDiagValue, view -> showDetail(DETAIL_OTHER, TAB_HOME, true)));
+    TextView aboutSummary = text("Sakura " + appVersionName() + "，版本與更新",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_MOON, EFFECT_TINTS[0], "關於",
+        aboutSummary, view -> showDetail(DETAIL_ABOUT, TAB_HOME, true)));
 
-    Button reset = new Button(this);
-    reset.setText("恢復預設（櫻花・100%）");
-    styleTonalButton(reset);
-    reset.setOnClickListener(view -> resetSettings());
-    root.addView(reset, spacedParams(dp(28)));
+    root.addView(sectionLabel("LINE"));
+    TextView lineSummary = text("開啟 LINE 查看效果", UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_CHAT, EFFECT_TINTS[0], "開啟 LINE",
+        lineSummary, view -> openLine()));
+    TextView resetSummary = text("效果、分類、動畫回到預設值",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_RESET, theme.error, "恢復預設",
+        resetSummary, view -> resetSettings()));
+    return pageScroll(root);
+  }
+
+  private View buildBackupDetailPage() {
+    LinearLayout root = new LinearLayout(this);
+    root.addView(detailHeader("備份", null));
+    root.addView(sectionLabel("備份"));
+    root.addView(buildBackupCard());
+    return pageScroll(root);
+  }
+
+  private View buildOtherDetailPage() {
+    LinearLayout root = new LinearLayout(this);
+    root.addView(detailHeader("其他", null));
+    root.addView(sectionLabel("其他"));
+    TextView diagSummary = text("Hook 狀態、效能報告與崩潰報告",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_PULSE, EFFECT_TINTS[0], "探測與診斷",
+        diagSummary, view -> showDetail(DETAIL_DIAGNOSTICS, TAB_HOME, true)));
+    TextView helpSummary = text("NPatch 安裝與更新方式", UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_BOOK, EFFECT_TINTS[0], "使用說明",
+        helpSummary, view -> showDetail(DETAIL_HELP, TAB_HOME, true)));
+    TextView resetSummary = text("效果、分類、動畫回到預設值",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    root.addView(menuRow(UiKit.ICON_RESET, theme.error, "恢復預設",
+        resetSummary, view -> resetSettings()));
+    return pageScroll(root);
+  }
+
+  private View buildAboutDetailPage() {
+    LinearLayout root = new LinearLayout(this);
+    root.addView(detailHeader("關於", null));
+    root.addView(sectionLabel("關於"));
+    root.addView(buildVersionCard());
+    root.addView(buildAboutCard());
+    root.addView(sectionLabel("版本資訊"));
+    root.addView(buildHomeInfoCard());
     return pageScroll(root);
   }
 
@@ -903,7 +1654,7 @@ public final class MainActivity extends Activity {
     LinearLayout titleRow = new LinearLayout(this);
     titleRow.setOrientation(LinearLayout.HORIZONTAL);
     titleRow.setGravity(Gravity.CENTER_VERTICAL);
-    titleRow.addView(text("Sakura Always", UiKit.TEXT_DISPLAY,
+    titleRow.addView(text("Sakura", UiKit.TEXT_DISPLAY,
             Color.rgb(255, 238, 245), true),
         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
     String versionName = appVersionName();
@@ -943,20 +1694,19 @@ public final class MainActivity extends Activity {
     titleRow.setGravity(Gravity.CENTER_VERTICAL);
     UiKit.IconView moon = new UiKit.IconView(this, UiKit.ICON_MOON, theme.moonGold);
     titleRow.addView(moon, new LinearLayout.LayoutParams(dp(22), dp(22)));
-    TextView title = text("第一次使用，先看這四步", UiKit.TEXT_HEADLINE, colorTitle, true);
+    TextView title = text("第一次使用，先看這四步", 13, theme.section, false);
     title.setPadding(dp(10), 0, 0, 0);
     titleRow.addView(title);
     card.addView(titleRow);
     String[][] steps = {
         {"1", "用 NPatch 嵌入 LINE",
-            "重新打包 LINE 時同時嵌入 Sakura Always（有用 Knot 就一起嵌入），"
+            "重新打包 LINE 時同時嵌入 Sakura（有用 Knot 就一起嵌入），"
                 + "打包的 keystore 固定不要換，之後更新才能直接覆蓋安裝、保留資料。"},
         {"2", "開啟 LINE Labs 聊天室分類",
             "LINE「主頁 → 設定 → LINE Labs」開啟「聊天室分類」，"
                 + "自訂分類才會併入原生分類列。"},
-        {"3", "長按訊息翻譯",
-            "長按對方訊息會出現翻譯，譯文直接併在泡泡下方；"
-                + "聊天室右下角的翻譯按鈕可把你打的中文翻成外文。"},
+        {"3", "右滑返回",
+            "在聊天室由左向右拖曳即可回到列表，放手速度與位置會決定完成或彈回。"},
         {"4", "右滑返回",
             "在「更多 → 動畫設定」開啟右滑返回後，聊天室從左邊緣往右拖就能回到列表，"
                 + "像 Telegram 一樣跟手。"},
@@ -1009,10 +1759,12 @@ public final class MainActivity extends Activity {
   }
 
   private View statusRow(int iconKind, int tint, String label, TextView value,
-      View.OnClickListener action) {
+      TextView chip, View.OnClickListener action) {
     LinearLayout row = new LinearLayout(this);
     row.setOrientation(LinearLayout.HORIZONTAL);
     row.setGravity(Gravity.CENTER_VERTICAL);
+    row.setLayoutParams(new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     row.setMinimumHeight(dp(64));
     row.setPadding(dp(8), dp(10), dp(4), dp(10));
     row.setClickable(true);
@@ -1027,8 +1779,12 @@ public final class MainActivity extends Activity {
     texts.addView(value);
     row.addView(texts, new LinearLayout.LayoutParams(0,
         LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    if (chip != null) row.addView(chip);
     UiKit.IconView chevron = new UiKit.IconView(this, UiKit.ICON_CHEVRON_RIGHT, colorMuted);
-    row.addView(chevron, new LinearLayout.LayoutParams(dp(18), dp(18)));
+    LinearLayout.LayoutParams chevronParams =
+        new LinearLayout.LayoutParams(dp(18), dp(18));
+    chevronParams.leftMargin = dp(6);
+    row.addView(chevron, chevronParams);
     row.setOnClickListener(action);
     UiKit.pressable(row, 0.985f);
     return row;
@@ -1038,7 +1794,7 @@ public final class MainActivity extends Activity {
 
   private View buildEffectPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(pageHeader("飄落效果", "選一種效果，調整大小、速度與密度，回到 LINE 立刻生效。"));
+    root.addView(pageHeader("效果", "選一種效果，調整大小、速度與密度，回到 LINE 立刻生效。"));
 
     LinearLayout hero = card();
     hero.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -1050,7 +1806,7 @@ public final class MainActivity extends Activity {
     root.addView(hero);
 
     LinearLayout pickerCard = card();
-    pickerCard.addView(text("選擇效果", UiKit.TEXT_HEADLINE, colorTitle, true));
+    pickerCard.addView(text("選擇效果", 13, theme.section, false));
     TextView pickerSub = text("點選即套用，預覽會同步更新。雨絲是細長的雨，不是大顆水滴。",
         UiKit.TEXT_LABEL, colorMuted, false);
     pickerSub.setPadding(0, dp(3), 0, dp(10));
@@ -1060,7 +1816,7 @@ public final class MainActivity extends Activity {
     root.addView(buildPresetCard());
 
     LinearLayout sliderCard = card();
-    sliderCard.addView(text("大小・速度・密度", UiKit.TEXT_HEADLINE, colorTitle, true));
+    sliderCard.addView(text("大小・速度・密度", 13, theme.section, false));
     sizeValue = new TextView(this);
     speedValue = new TextView(this);
     densityValue = new TextView(this);
@@ -1073,7 +1829,7 @@ public final class MainActivity extends Activity {
     root.addView(sliderCard);
 
     LinearLayout pagesCard = card();
-    pagesCard.addView(text("飄落頁面", UiKit.TEXT_HEADLINE, colorTitle, true));
+    pagesCard.addView(text("飄落頁面", 13, theme.section, false));
     TextView pagesSub = text("每個 LINE 頁面單獨開關。", UiKit.TEXT_LABEL, colorMuted, false);
     pagesSub.setPadding(0, dp(3), 0, dp(6));
     pagesCard.addView(pagesSub);
@@ -1113,7 +1869,7 @@ public final class MainActivity extends Activity {
 
   private View buildPresetCard() {
     LinearLayout card = card();
-    card.addView(text("季節預設", UiKit.TEXT_HEADLINE, colorTitle, true));
+    card.addView(text("季節預設", 13, theme.section, false));
     TextView sub = text("一鍵套用整組效果與大小、速度、密度，之後仍可微調。",
         UiKit.TEXT_LABEL, colorMuted, false);
     sub.setPadding(0, dp(3), 0, dp(10));
@@ -1243,8 +1999,8 @@ public final class MainActivity extends Activity {
       // Spring pop on the newly selected tile.
       tile.setScaleX(0.92f);
       tile.setScaleY(0.92f);
-      tile.animate().scaleX(1f).scaleY(1f).setDuration(320)
-          .setInterpolator(new android.view.animation.OvershootInterpolator(2.6f)).start();
+      tile.animate().scaleX(1f).scaleY(1f).setDuration(Motion.PRESS_UP_MS)
+          .setInterpolator(Motion.press()).start();
     });
     UiKit.pressable(tile, 0.94f);
     effectTiles.add(tile);
@@ -1281,19 +2037,11 @@ public final class MainActivity extends Activity {
   // ---- settings apply / reset / summaries ---------------------------------------
 
   private void applySettings(boolean broadcast) {
-    EffectSettings settings =
-        new EffectSettings(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
-            nativeMergeEnabled, null,
-            animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
-            folderSwitchAnim, bottomNavBounce, swipeBack,
-            pageEffectsMask, showUnreadFolder,
-            translateEnabled, translateIncomingTarget, translateOutgoingTarget, translateEngine,
-            llmEndpoint, llmModel, llmApiKey, materialYou)
-            .withCategoriesJson(Categories.configJson(this));
+    EffectSettings settings = currentSettings()
+        .withCategoriesJson(Categories.configJson(this));
+    Motion.configure(settings);
+    updateScrollModes();
     settings.saveCached(this);
-    // API key: module-app private prefs only, never the shared settings cache.
-    getSharedPreferences(EffectSettings.SECRETS_PREFS_NAME, MODE_PRIVATE)
-        .edit().putString(EffectSettings.KEY_LLM_API_KEY, llmApiKey).apply();
     for (SakuraView view : previews) view.setSettings(settings);
     refreshSummaries();
     if (broadcast) {
@@ -1301,7 +2049,74 @@ public final class MainActivity extends Activity {
       intent.setPackage(EffectSettings.LINE_PACKAGE);
       intent.putExtras(settings.toBundle());
       sendBroadcast(intent);
+      showTopBanner("已同步到 LINE");
     }
+  }
+
+  private void updateScrollModes() {
+    int mode = scrollOverscrollPercent <= 0
+        ? View.OVER_SCROLL_NEVER : View.OVER_SCROLL_ALWAYS;
+    for (View page : tabPages) setScrollModeDeep(page, mode, 0);
+    for (View page : detailPages) setScrollModeDeep(page, mode, 0);
+  }
+
+  private void setScrollModeDeep(View view, int mode, int depth) {
+    if (view == null || depth > 3) return;
+    if (view instanceof SmoothScrollView) view.setOverScrollMode(mode);
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++) {
+        setScrollModeDeep(group.getChildAt(i), mode, depth + 1);
+      }
+    }
+  }
+
+  /** NotificationBanner-style top banner (settings app; style/hold tunable). */
+  private void showTopBanner(String message) {
+    if (rootFrame == null || bannerStyle == null
+        || EffectSettings.BANNER_NONE.equals(bannerStyle)) return;
+    if (topBanner != null && topBanner.getParent() instanceof ViewGroup) {
+      ((ViewGroup) topBanner.getParent()).removeView(topBanner);
+    }
+    TextView banner = text(message, UiKit.TEXT_LABEL, colorOnAccent, true);
+    banner.setGravity(Gravity.CENTER);
+    banner.setPadding(dp(18), dp(12), dp(18), dp(12));
+    banner.setBackground(UiKit.rounded(colorAccent, dp(16), 0, 0));
+    banner.setElevation(dp(10));
+    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+    params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+    params.topMargin = dp(14);
+    rootFrame.addView(banner, params);
+    topBanner = banner;
+    banner.animate().cancel();
+    switch (bannerStyle) {
+      case EffectSettings.BANNER_FADE:
+        banner.setAlpha(0f);
+        banner.animate().alpha(1f).setDuration(220)
+            .setInterpolator(Motion.snappy()).start();
+        break;
+      case EffectSettings.BANNER_POP:
+        banner.setScaleX(0.7f); banner.setScaleY(0.7f); banner.setAlpha(0f);
+        banner.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(360)
+            .setInterpolator(Motion.bouncy()).start();
+        break;
+      default: // slide
+        banner.setTranslationY(-dp(70));
+        banner.animate().translationY(0f).setDuration(360)
+            .setInterpolator(Motion.snappy()).start();
+        break;
+    }
+    banner.postDelayed(() -> {
+      if (topBanner != banner) return;
+      banner.animate().alpha(0f).translationY(-dp(24)).setDuration(240)
+          .withEndAction(() -> {
+            if (banner.getParent() instanceof ViewGroup) {
+              ((ViewGroup) banner.getParent()).removeView(banner);
+            }
+            if (topBanner == banner) topBanner = null;
+          }).start();
+    }, bannerHoldMs);
   }
 
   private void resetSettings() {
@@ -1324,8 +2139,10 @@ public final class MainActivity extends Activity {
     }
     showUnreadFolder = true;
     if (unreadFolderSwitch != null) unreadFolderSwitch.setChecked(true);
+    loadTuningFrom(EffectSettings.defaults());
     applyAnimationPreset(100, EffectSettings.TRANSITION_DEFAULT,
         EffectSettings.MESSAGE_DEFAULT, 100, false, false, false, false);
+    refreshTuningUi();
     refreshEffectTiles();
     applySettings(true);
     Toast.makeText(this, "已恢復預設", Toast.LENGTH_SHORT).show();
@@ -1346,21 +2163,9 @@ public final class MainActivity extends Activity {
         + config.assignments.size() + " 個聊天";
   }
 
-  private String translateSummaryText() {
-    if (!translateEnabled) return "目前關閉";
-    return (EffectSettings.ENGINE_LLM.equals(translateEngine) ? "LLM API" : "免費 Google")
-        + "・對方→" + EffectSettings.targetLabel(translateIncomingTarget)
-        + "・我→" + EffectSettings.targetLabel(translateOutgoingTarget);
-  }
 
   private String animSummaryText() {
-    String transition;
-    switch (transitionStyle == null ? "" : transitionStyle) {
-      case EffectSettings.TRANSITION_IOS_PUSH: transition = "iOS 滑入"; break;
-      case EffectSettings.TRANSITION_IOS_ZOOM: transition = "iOS 縮放淡入"; break;
-      case EffectSettings.TRANSITION_NONE: transition = "無轉場"; break;
-      default: transition = "LINE 預設轉場"; break;
-    }
+    String transition = EffectSettings.transitionName(transitionStyle);
     return transition + "・速度 " + animSpeedPercent + "%・右滑返回"
         + (swipeBack ? "開" : "關");
   }
@@ -1368,22 +2173,42 @@ public final class MainActivity extends Activity {
   /** Live status lines on 首頁 and 更多. */
   private void refreshSummaries() {
     if (homeEffectValue != null) homeEffectValue.setText(effectSummaryText());
+    if (homeStatEffect != null) homeStatEffect.setText(EFFECT_LABELS[effectIdFor(effect)]);
+    if (homeStatCategories != null && config != null) {
+      homeStatCategories.setText(String.valueOf(config.categories.size()));
+    }
     if (homeCategoryValue != null && config != null) {
       homeCategoryValue.setText(categorySummaryText());
     }
-    if (homeTranslateValue != null) homeTranslateValue.setText(translateSummaryText());
     if (homeAnimValue != null) homeAnimValue.setText(animSummaryText());
     if (moreAnimSummary != null) moreAnimSummary.setText(animSummaryText());
+    if (homeAppearanceValue != null) {
+      homeAppearanceValue.setText((materialYou
+          ? "Material You 動態取色" : "櫻花粉主題")
+          + (amoled ? "・AMOLED 純黑" : "")
+          + (accentColor != 0 ? "・" + accentName(accentColor) : ""));
+    }
+    if (homeDiagValue != null) {
+      homeDiagValue.setText(ProbeReceiver.diagnosticsText(this) != null
+          ? "有診斷資料，點開可複製" : "診斷、使用說明與恢復預設");
+    }
     if (moreAppearanceSummary != null) {
-      moreAppearanceSummary.setText(materialYou
-          ? "Material You 動態取色"
-          : "櫻花粉主題");
+      moreAppearanceSummary.setText((materialYou
+          ? "Material You 動態取色" : "櫻花粉主題")
+          + (amoled ? "・AMOLED 純黑" : "")
+          + (accentColor != 0 ? "・" + accentName(accentColor) : ""));
     }
     if (moreDiagSummary != null) {
       moreDiagSummary.setText(ProbeReceiver.diagnosticsText(this) != null
           ? "有診斷資料，點開可複製"
           : "Hook 狀態與崩潰報告");
     }
+    if (homeEffectChip != null) setChip(homeEffectChip,
+        !EffectSettings.EFFECT_OFF.equals(effect), EFFECT_LABELS[effectIdFor(effect)]);
+    if (homeCategoryChip != null) setChip(homeCategoryChip, categoriesEnabled,
+        categoriesEnabled ? config.categories.size() + " 個分類" : "已關閉");
+    if (homeAnimChip != null) setChip(homeAnimChip, swipeBack,
+        swipeBack ? "右滑返回開" : animSpeedPercent + "%");
     refreshEffectTiles();
   }
 
@@ -1391,7 +2216,7 @@ public final class MainActivity extends Activity {
 
   private View buildCategoryPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(pageHeader("聊天室分類",
+    root.addView(pageHeader("分類",
         "家人／工作／朋友／重要，併入 LINE 原生分類列，同一個聊天可屬於多個分類。"));
 
     LinearLayout switches = card();
@@ -1435,7 +2260,7 @@ public final class MainActivity extends Activity {
     column.setOrientation(LinearLayout.VERTICAL);
 
     LinearLayout listCard = card();
-    listCard.addView(text("分類列表", UiKit.TEXT_HEADLINE, colorTitle, true));
+    listCard.addView(text("分類列表", 13, theme.section, false));
     TextView listSub = text("點分類切換要編輯的分類，數字是已指派聊天數",
         UiKit.TEXT_LABEL, colorMuted, false);
     listSub.setPadding(0, dp(3), 0, dp(6));
@@ -1457,7 +2282,7 @@ public final class MainActivity extends Activity {
     column.addView(listCard);
 
     LinearLayout assignCard = card();
-    assignCard.addView(text("勾選聊天", UiKit.TEXT_HEADLINE, colorTitle, true));
+    assignCard.addView(text("勾選聊天", 13, theme.section, false));
     TextView assignSub = text("搜尋後勾選加入目前分類；同一聊天可屬於多個分類",
         UiKit.TEXT_LABEL, colorMuted, false);
     assignSub.setPadding(0, dp(3), 0, dp(10));
@@ -1717,255 +2542,501 @@ public final class MainActivity extends Activity {
     return row;
   }
 
-  // ---- 翻譯 ----------------------------------------------------------------------
+  // ---- 效能 (1.0.4 visual dashboard + optional root) --------------------------
 
-  private static final String[] TARGET_OPTIONS = {"繁體中文", "English", "日本語"};
-  private static final String[] TARGET_VALUES = {
-      EffectSettings.TARGET_ZH_TW, EffectSettings.TARGET_EN, EffectSettings.TARGET_JA
-  };
-  private static final String[] ENGINE_OPTIONS = {"免費 Google", "自訂 LLM"};
-  private static final String[] ENGINE_VALUES = {
-      EffectSettings.ENGINE_GOOGLE, EffectSettings.ENGINE_LLM
-  };
-
-  private static int indexOfValue(String[] values, String value) {
-    for (int i = 0; i < values.length; i++) {
-      if (values[i].equals(value)) return i;
-    }
-    return 0;
-  }
-
-  private View buildTranslatePage() {
+  private View buildPerfPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(pageHeader("AI 翻譯",
-        "長按對方訊息翻譯，或打中文一鍵變通順的外文。"));
+    root.addView(pageHeader("效能", "電池、記憶體與 LINE 卡頓，一眼看懂；Root 為可選進階工具。"));
+    dashStatusLine = text("狀態：讀取中…（本頁每 2 秒自動更新）",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    dashStatusLine.setPadding(dp(4), 0, dp(4), dp(12));
+    root.addView(dashStatusLine);
 
-    // Hero: chat-bubble preview of both directions.
+    // Hero: battery gauge + key stats.
     LinearLayout hero = card();
     ((LinearLayout.LayoutParams) hero.getLayoutParams()).topMargin = 0;
-    hero.setBackground(UiKit.gradient(
-        ThemeColors.withAlpha(theme.surfaceContainerHigh, 255),
-        ThemeColors.withAlpha(ThemeColors.mix(colorSurface, colorPrimaryContainer, 0.5f), 255),
-        dp(UiKit.RADIUS_CARD), theme.cardStroke, Math.max(1, dp(1))));
-    hero.addView(text("範例預覽", UiKit.TEXT_HEADLINE, colorTitle, true));
-    TextView heroSub = text("長按對方訊息、或打中文點翻譯按鈕，就是這樣翻。",
-        UiKit.TEXT_LABEL, colorMuted, false);
-    heroSub.setPadding(0, dp(3), 0, dp(8));
-    hero.addView(heroSub);
-    TextView incomingCaption = text("對方訊息", UiKit.TEXT_CAPTION, colorMuted, false);
-    incomingCaption.setPadding(dp(4), dp(6), 0, 0);
-    hero.addView(incomingCaption);
-    translateExampleIncoming = exampleBubble("", false);
-    hero.addView(translateExampleIncoming);
-    TextView outgoingCaption = text("我的輸入", UiKit.TEXT_CAPTION, colorMuted, false);
-    outgoingCaption.setPadding(0, dp(12), dp(4), 0);
-    outgoingCaption.setGravity(Gravity.END);
-    hero.addView(outgoingCaption);
-    translateExampleOutgoing = exampleBubble("", true);
-    hero.addView(translateExampleOutgoing);
+    LinearLayout heroRow = new LinearLayout(this);
+    heroRow.setOrientation(LinearLayout.HORIZONTAL);
+    heroRow.setGravity(Gravity.CENTER_VERTICAL);
+    dashGauge = new PerfDashboard.GaugeView(this, theme);
+    heroRow.addView(dashGauge, new LinearLayout.LayoutParams(dp(148), dp(148)));
+    LinearLayout stats = new LinearLayout(this);
+    stats.setOrientation(LinearLayout.VERTICAL);
+    stats.setPadding(dp(14), 0, 0, 0);
+    dashDeviceLine = text("讀取裝置資訊中…", UiKit.TEXT_BODY, colorTitle, true);
+    dashDeviceLine.setLineSpacing(0, 1.3f);
+    stats.addView(dashDeviceLine);
+    dashBatteryStats = text("", UiKit.TEXT_LABEL, colorMuted, false);
+    dashBatteryStats.setLineSpacing(0, 1.45f);
+    dashBatteryStats.setPadding(0, dp(6), 0, 0);
+    stats.addView(dashBatteryStats);
+    heroRow.addView(stats, new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    hero.addView(heroRow);
     root.addView(hero);
 
-    LinearLayout enableCard = quietGroup();
-    ((LinearLayout.LayoutParams) enableCard.getLayoutParams()).topMargin = dp(22);
-    translateSwitch = new Switch(this);
-    enableCard.addView(switchRow(translateSwitch, "啟用 AI 翻譯",
-        "聊天室右下角翻譯按鈕＋長按訊息翻譯，LINE 原生長按選單不受影響；"
-            + "關閉後不顯示翻譯按鈕與小按鈕",
-        translateEnabled,
-        checked -> { translateEnabled = checked; applySettings(true); }));
-    root.addView(enableCard);
+    root.addView(sectionLabel("記憶體與儲存"));
+    LinearLayout memory = card();
+    memory.addView(text("記憶體與儲存", 13, theme.section, false));
+    dashRamLabel = text("RAM 讀取中…", UiKit.TEXT_LABEL, colorMuted, false);
+    dashRamLabel.setPadding(0, dp(10), 0, dp(6));
+    memory.addView(dashRamLabel);
+    dashRamBar = new PerfDashboard.UsageBarView(this, theme);
+    memory.addView(dashRamBar, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(14)));
+    dashStorageLabel = text("儲存讀取中…", UiKit.TEXT_LABEL, colorMuted, false);
+    dashStorageLabel.setPadding(0, dp(16), 0, dp(6));
+    memory.addView(dashStorageLabel);
+    dashStorageBar = new PerfDashboard.UsageBarView(this, theme);
+    memory.addView(dashStorageBar, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(14)));
+    root.addView(memory);
 
-    LinearLayout languageCard = card();
-    languageCard.addView(text("雙向目標語言", UiKit.TEXT_HEADLINE, colorTitle, true));
-    TextView languageSub = text("兩個方向分開設定，互不影響。",
+    root.addView(sectionLabel("LINE 狀態"));
+    LinearLayout line = card();
+    line.addView(text("LINE 狀態", 13, theme.section, false));
+    dashLineStats = text("尚無 LINE 效能報告：需 NPatch 重新打包 LINE（嵌入 Sakura）並開啟 LINE 使用一段時間，報告會自動回傳；也可按下方重新整理向 LINE 索取。",
         UiKit.TEXT_LABEL, colorMuted, false);
-    languageSub.setPadding(0, dp(3), 0, dp(4));
-    languageCard.addView(languageSub);
-    languageCard.addView(sectionLabel("對方訊息翻譯成（長按訊息）"));
-    incomingSegmented = new UiKit.Segmented(this, theme, TARGET_OPTIONS, UiKit.TEXT_BODY);
-    incomingSegmented.setSelected(indexOfValue(TARGET_VALUES, translateIncomingTarget), false);
-    incomingSegmented.setListener(index -> {
-      translateIncomingTarget = TARGET_VALUES[index];
-      refreshTranslateExamples();
-      applySettings(true);
-    });
-    languageCard.addView(incomingSegmented);
-    languageCard.addView(sectionLabel("我的輸入翻譯成（輸入翻譯，長按翻譯按鈕切換本次聊天）"));
-    outgoingSegmented = new UiKit.Segmented(this, theme, TARGET_OPTIONS, UiKit.TEXT_BODY);
-    outgoingSegmented.setSelected(indexOfValue(TARGET_VALUES, translateOutgoingTarget), false);
-    outgoingSegmented.setListener(index -> {
-      translateOutgoingTarget = TARGET_VALUES[index];
-      refreshTranslateExamples();
-      applySettings(true);
-    });
-    languageCard.addView(outgoingSegmented);
-    root.addView(languageCard);
+    dashLineStats.setLineSpacing(0, 1.45f);
+    dashLineStats.setPadding(0, dp(6), 0, dp(8));
+    line.addView(dashLineStats);
+    dashHeapBar = new PerfDashboard.UsageBarView(this, theme);
+    line.addView(dashHeapBar, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(14)));
+    dashMemoryCaption = text("LINE heap 趨勢", UiKit.TEXT_LABEL, colorText, true);
+    dashMemoryCaption.setPadding(0, dp(16), 0, dp(4));
+    line.addView(dashMemoryCaption);
+    dashMemoryTrend = new PerfDashboard.TrendView(this, theme);
+    line.addView(dashMemoryTrend, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(110)));
+    root.addView(line);
 
-    LinearLayout engineCard = card();
-    engineCard.addView(text("翻譯引擎", UiKit.TEXT_HEADLINE, colorTitle, true));
-    TextView engineSub = text("免費 Google 免金鑰；自訂 LLM 更通順自然。",
+    root.addView(sectionLabel("耗電趨勢"));
+    LinearLayout battery = card();
+    battery.addView(text("耗電趨勢", 13, theme.section, false));
+    dashBatteryCaption = text("電池電量取樣（開啟本頁時記錄，保留 7 天）",
         UiKit.TEXT_LABEL, colorMuted, false);
-    engineSub.setPadding(0, dp(3), 0, dp(12));
-    engineCard.addView(engineSub);
-    engineSegmented = new UiKit.Segmented(this, theme, ENGINE_OPTIONS, UiKit.TEXT_BODY);
-    engineSegmented.setSelected(indexOfValue(ENGINE_VALUES, translateEngine), false);
-    engineSegmented.setListener(index -> {
-      translateEngine = ENGINE_VALUES[index];
-      refreshLlmFieldsVisibility(true);
-      applySettings(true);
+    dashBatteryCaption.setPadding(0, dp(4), 0, dp(4));
+    battery.addView(dashBatteryCaption);
+    dashBatteryTrend = new PerfDashboard.TrendView(this, theme);
+    battery.addView(dashBatteryTrend, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(110)));
+    root.addView(battery);
+
+    root.addView(sectionLabel("App 前景時間（24 小時）"));
+    LinearLayout apps = card();
+    apps.addView(text("App 前景時間（24 小時）", 13, theme.section, false));
+    dashTopApps = new PerfDashboard.HBarView(this, theme);
+    LinearLayout.LayoutParams appsParams = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    appsParams.topMargin = dp(10);
+    apps.addView(dashTopApps, appsParams);
+    Button usageButton = new Button(this);
+    usageButton.setText("授權 App 用量");
+    styleTonalButton(usageButton);
+    usageButton.setOnClickListener(view -> {
+      if (DeviceReport.hasUsageAccess(this)) {
+        Toast.makeText(this, "已授權", Toast.LENGTH_SHORT).show();
+        refreshDashboard();
+      } else {
+        Toast.makeText(this, "在系統設定找到 Sakura 並允許使用情形存取權",
+            Toast.LENGTH_LONG).show();
+        try {
+          startActivity(DeviceReport.usageAccessIntent());
+        } catch (Throwable ignored) {
+          Toast.makeText(this, "無法開啟系統設定", Toast.LENGTH_SHORT).show();
+        }
+      }
     });
-    engineCard.addView(engineSegmented);
+    apps.addView(usageButton, spacedParams(dp(12)));
+    root.addView(apps);
 
-    LinearLayout llmColumn = new LinearLayout(this);
-    llmColumn.setOrientation(LinearLayout.VERTICAL);
-    llmColumn.addView(sectionLabel("LLM API（選自訂引擎時填）"));
-    View endpointField = llmField("API endpoint（留空 = OpenAI）",
-        "https://api.openai.com/v1/chat/completions", llmEndpoint, false,
-        value -> llmEndpoint = value);
-    llmEndpointInput = (EditText) endpointField.getTag();
-    llmColumn.addView(endpointField);
-    View modelField = llmField("模型（留空 = gpt-4o-mini）", "gpt-4o-mini", llmModel, false,
-        value -> llmModel = value);
-    llmModelInput = (EditText) modelField.getTag();
-    llmColumn.addView(modelField);
-    llmColumn.addView(llmField("API key（只存在本 App，不寫入 LINE）", "sk-…", llmApiKey, true,
-        value -> llmApiKey = value));
-    llmFields = llmColumn;
-    engineCard.addView(llmColumn);
-    root.addView(engineCard);
+    root.addView(buildRootCard());
 
-    // Privacy note: deliberately small, one line of trust.
-    LinearLayout privacy = new LinearLayout(this);
-    privacy.setOrientation(LinearLayout.HORIZONTAL);
-    privacy.setGravity(Gravity.TOP);
-    privacy.setPadding(dp(8), dp(18), dp(8), 0);
-    UiKit.IconView lock = new UiKit.IconView(this, UiKit.ICON_LOCK, colorMuted);
-    LinearLayout.LayoutParams lockParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-    lockParams.topMargin = dp(1);
-    privacy.addView(lock, lockParams);
-    TextView privacyText = text(
-        "隱私：翻譯時，你點選的訊息／輸入文字會送到翻譯服務（免費版送到 Google；"
-            + "LLM 版送到你填的 API）。不點翻譯就不會送出，文字不會寫進紀錄或診斷。",
-        UiKit.TEXT_CAPTION, colorMuted, false);
-    privacyText.setPadding(dp(8), 0, 0, 0);
-    privacyText.setLineSpacing(0, 1.4f);
-    privacy.addView(privacyText, new LinearLayout.LayoutParams(0,
-        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-    root.addView(privacy);
-
-    refreshLlmFieldsVisibility(false);
-    refreshTranslateExamples();
+    // Actions: refresh + copy reports (text reports kept from 1.0.1/1.0.3).
+    LinearLayout actions = quietGroup();
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    Button refresh = new Button(this);
+    refresh.setText("重新整理");
+    stylePrimaryButton(refresh);
+    refresh.setOnClickListener(view -> {
+      Intent intent = new Intent(PerfDiag.ACTION_REQUEST_PERF);
+      intent.setPackage(EffectSettings.LINE_PACKAGE);
+      sendBroadcast(intent);
+      refreshDashboard();
+    });
+    LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    refreshParams.setMargins(0, 0, dp(4), 0);
+    row.addView(refresh, refreshParams);
+    Button copyDevice = new Button(this);
+    copyDevice.setText("複製手機報告");
+    styleTonalButton(copyDevice);
+    copyDevice.setOnClickListener(view -> copyText("sakura-device",
+        DeviceReport.build(this, deviceIncludeUsage), "手機效能報告已複製"));
+    LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    copyParams.setMargins(dp(4), 0, 0, 0);
+    row.addView(copyDevice, copyParams);
+    actions.addView(row);
+    Button copyPerf = new Button(this);
+    copyPerf.setText("複製 LINE 效能報告");
+    styleTonalButton(copyPerf);
+    copyPerf.setOnClickListener(view -> {
+      String result = ProbeReceiver.perfText(this);
+      if (result == null) {
+        Toast.makeText(this, "尚無 LINE 效能報告", Toast.LENGTH_SHORT).show();
+      } else {
+        copyText("sakura-perf", result, "LINE 效能報告已複製");
+      }
+    });
+    actions.addView(copyPerf, spacedParams(dp(10)));
+    root.addView(actions);
     return pageScroll(root);
   }
 
-  private void refreshLlmFieldsVisibility(boolean animate) {
-    if (llmFields == null) return;
-    boolean show = EffectSettings.ENGINE_LLM.equals(translateEngine);
-    if (show) {
-      llmFields.setVisibility(View.VISIBLE);
-      if (animate) {
-        llmFields.setAlpha(0f);
-        llmFields.setTranslationY(dp(8));
-        llmFields.animate().alpha(1f).translationY(0f).setDuration(300)
-            .setInterpolator(new android.view.animation.OvershootInterpolator(0.9f)).start();
-      }
-    } else {
-      llmFields.setVisibility(View.GONE);
-    }
+  private void copyText(String label, String value, String toast) {
+    android.content.ClipboardManager clipboard =
+        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value));
+    Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
   }
 
-  /** Chat-bubble example line for the translation preview. */
-  private TextView exampleBubble(String value, boolean mine) {
-    TextView bubble = text(value, 14, mine ? Color.WHITE : colorText, false);
-    bubble.setBackground(UiKit.rounded(
-        mine ? theme.success : (darkMode ? Color.rgb(74, 58, 68) : Color.WHITE),
-        dp(20), mine ? 0 : colorOutline, mine ? 0 : Math.max(1, dp(1))));
-    bubble.setPadding(dp(16), dp(11), dp(16), dp(11));
-    bubble.setLineSpacing(0, 1.35f);
-    bubble.setElevation(dp(2));
-    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    params.gravity = mine ? Gravity.END : Gravity.START;
-    params.topMargin = dp(6);
-    bubble.setLayoutParams(params);
-    return bubble;
-  }
-
-  private void refreshTranslateExamples() {
-    if (translateExampleIncoming != null) {
-      String sample;
-      switch (translateIncomingTarget == null ? "" : translateIncomingTarget) {
-        case EffectSettings.TARGET_JA: sample = "明日も予定どおりで大丈夫？"; break;
-        case EffectSettings.TARGET_EN: sample = "Hey, are we still on for tomorrow?"; break;
-        default: sample = "嘿，明天還照計畫嗎？"; break;
-      }
-      translateExampleIncoming.setText(
-          "Hey, are we still on for tomorrow?\n→ "
-              + EffectSettings.targetLabel(translateIncomingTarget) + "：" + sample);
-    }
-    if (translateExampleOutgoing != null) {
-      String sample;
-      switch (translateOutgoingTarget == null ? "" : translateOutgoingTarget) {
-        case EffectSettings.TARGET_JA: sample = "明日少し遅れます、ごめんね。"; break;
-        case EffectSettings.TARGET_ZH_TW: sample = "我明天會晚一點到，抱歉。"; break;
-        default: sample = "I'll be a bit late tomorrow, sorry."; break;
-      }
-      translateExampleOutgoing.setText(
-          "我明天會晚一點到，抱歉\n→ "
-              + EffectSettings.targetLabel(translateOutgoingTarget) + "：" + sample);
-    }
-  }
-
-  private interface FieldListener {
-    void onValue(String value);
-  }
-
-  private View llmField(String label, String hint, String initial, boolean password,
-      FieldListener listener) {
-    LinearLayout column = new LinearLayout(this);
-    column.setOrientation(LinearLayout.VERTICAL);
-    TextView name = text(label, UiKit.TEXT_LABEL, colorText, true);
-    name.setPadding(0, dp(12), 0, dp(6));
-    column.addView(name);
-    EditText field = new EditText(this);
-    field.setHint(hint);
-    field.setText(initial);
-    field.setTextSize(UiKit.TEXT_BODY);
-    field.setTextColor(colorText);
-    field.setHintTextColor(colorMuted);
-    field.setSingleLine(true);
-    if (password) {
-      field.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-          | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-    }
-    field.setBackground(UiKit.rounded(theme.surfaceContainerLow, dp(16),
-        theme.cardStroke, Math.max(1, dp(1))));
-    field.setPadding(dp(16), dp(12), dp(16), dp(12));
-    field.setMinimumHeight(dp(54));
-    field.addTextChangedListener(new TextWatcher() {
-      @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-      @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-      @Override public void afterTextChanged(Editable s) {
-        listener.onValue(s.toString().trim());
-        applySettings(true);
-      }
+  /** Optional root section: nothing runs until the user taps 取得 Root. */
+  private View buildRootCard() {
+    LinearLayout card = card();
+    card.addView(text("Root 進階工具（可選）", 13, theme.section, false));
+    TextView note = text(
+        "不需要 Root 也能用上面的全部功能。Root 只在你按下按鈕時才會請求，"
+            + "用來讀取系統電池／記憶體資訊、清理 App 快取與停止指定程序；"
+            + "清理與停止都會先跳確認。",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    note.setLineSpacing(0, 1.35f);
+    note.setPadding(0, dp(4), 0, dp(8));
+    card.addView(note);
+    rootStatusView = text(RootTools.suBinaryPresent()
+            ? "狀態：偵測到 su，尚未請求授權"
+            : "狀態：未偵測到 su（此裝置可能未 Root），其餘功能不受影響",
+        UiKit.TEXT_LABEL, colorText, true);
+    card.addView(rootStatusView);
+    Button request = new Button(this);
+    request.setText("取得 Root 授權");
+    stylePrimaryButton(request);
+    request.setOnClickListener(view -> {
+      rootStatusView.setText("狀態：請求 Root 中…（請在系統彈窗允許）");
+      new Thread(() -> {
+        RootTools.Result result = RootTools.requestRoot();
+        runOnUiThread(() -> {
+          rootGranted = result.ok;
+          rootStatusView.setText(result.ok
+              ? "狀態：Root 已授權"
+              : "狀態：未取得 Root（" + firstLine(result.output) + "）");
+          rootActions.setVisibility(result.ok ? View.VISIBLE : View.GONE);
+          if (result.ok) loadRootMemInfo();
+        });
+      }).start();
     });
-    column.addView(field);
-    column.setTag(field);
-    return column;
+    card.addView(request, spacedParams(dp(12)));
+
+    rootActions = new LinearLayout(this);
+    rootActions.setOrientation(LinearLayout.VERTICAL);
+    rootActions.setVisibility(View.GONE);
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    Button batteryDump = new Button(this);
+    batteryDump.setText("電池資訊");
+    styleTonalButton(batteryDump);
+    batteryDump.setOnClickListener(view -> runRootTask("讀取電池資訊中…",
+        () -> RootTools.batteryDump().output));
+    LinearLayout.LayoutParams batteryParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    batteryParams.setMargins(0, 0, dp(4), 0);
+    row.addView(batteryDump, batteryParams);
+    Button memInfo = new Button(this);
+    memInfo.setText("記憶體程序");
+    styleTonalButton(memInfo);
+    memInfo.setOnClickListener(view -> loadRootMemInfo());
+    LinearLayout.LayoutParams memParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    memParams.setMargins(dp(4), 0, 0, 0);
+    row.addView(memInfo, memParams);
+    rootActions.addView(row, spacedParams(dp(10)));
+    Button trim = new Button(this);
+    trim.setText("清理 App 快取");
+    styleTonalButton(trim);
+    trim.setOnClickListener(view -> new AlertDialog.Builder(this)
+        .setTitle("清理 App 快取？")
+        .setMessage("會請系統清除各 App 的快取資料（不刪聊天記錄與 App 資料）。"
+            + "清理後部分 App 首次開啟會重新載入圖片，屬正常現象。")
+        .setNegativeButton("取消", null)
+        .setPositiveButton("清理", (dialog, which) -> runRootTask("清理快取中…", () -> {
+          RootTools.Result result = RootTools.trimCaches();
+          return result.ok ? "快取清理完成" : "清理失敗：" + firstLine(result.output);
+        }))
+        .show());
+    rootActions.addView(trim, spacedParams(dp(10)));
+    TextView procTitle = text("記憶體占用最高程序（PSS，點列可停止）",
+        UiKit.TEXT_LABEL, colorText, true);
+    procTitle.setPadding(0, dp(16), 0, dp(4));
+    rootActions.addView(procTitle);
+    rootProcChart = new PerfDashboard.HBarView(this, theme);
+    rootActions.addView(rootProcChart);
+    rootProcRows = new LinearLayout(this);
+    rootProcRows.setOrientation(LinearLayout.VERTICAL);
+    rootActions.addView(rootProcRows);
+    rootOutputView = text("", 12, colorText, false);
+    rootOutputView.setTypeface(Typeface.MONOSPACE);
+    rootOutputView.setTextIsSelectable(true);
+    rootOutputView.setPadding(dp(14), dp(14), dp(14), dp(14));
+    rootOutputView.setBackground(UiKit.rounded(theme.surfaceContainerLow, dp(16),
+        theme.cardStroke, Math.max(1, dp(1))));
+    rootOutputView.setVisibility(View.GONE);
+    rootActions.addView(rootOutputView, spacedParams(dp(12)));
+    card.addView(rootActions);
+    return card;
+  }
+
+  private interface RootTask {
+    String run();
+  }
+
+  private void runRootTask(String busyText, RootTask task) {
+    if (!rootGranted) {
+      Toast.makeText(this, "請先取得 Root 授權", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    rootOutputView.setVisibility(View.VISIBLE);
+    rootOutputView.setText(busyText);
+    new Thread(() -> {
+      String output;
+      try {
+        output = task.run();
+      } catch (Throwable error) {
+        output = "失敗：" + error.getClass().getSimpleName();
+      }
+      String shown = output == null || output.isEmpty() ? "（無輸出）" : output;
+      runOnUiThread(() -> rootOutputView.setText(shown));
+    }).start();
+  }
+
+  private void loadRootMemInfo() {
+    if (!rootGranted) return;
+    rootOutputView.setVisibility(View.VISIBLE);
+    rootOutputView.setText("讀取記憶體程序中…");
+    new Thread(() -> {
+      RootTools.MemInfo info = RootTools.memInfo(10);
+      runOnUiThread(() -> {
+        rootOutputView.setText(info.summary.isEmpty() ? "（無摘要）" : info.summary);
+        List<PerfDashboard.HBarView.Row> rows = new ArrayList<>();
+        for (RootTools.ProcRow proc : info.top) {
+          rows.add(new PerfDashboard.HBarView.Row(proc.process, proc.pssKb / 1024.0,
+              Math.round(proc.pssKb / 1024.0) + " MB"));
+        }
+        rootProcChart.setRows(rows, "尚無程序資料");
+        rootProcChart.animateIn();
+        rootProcRows.removeAllViews();
+        for (RootTools.ProcRow proc : info.top) {
+          if (!RootTools.canForceStop(proc.process)) continue;
+          TextView rowView = text("停止 " + proc.process + "（"
+              + Math.round(proc.pssKb / 1024.0) + " MB）",
+              UiKit.TEXT_LABEL, theme.error, false);
+          rowView.setPadding(dp(8), dp(10), dp(8), dp(10));
+          rowView.setClickable(true);
+          rowView.setOnClickListener(view -> confirmForceStop(proc.process));
+          UiKit.pressable(rowView, 0.98f);
+          rootProcRows.addView(rowView);
+        }
+      });
+    }).start();
+  }
+
+  private void confirmForceStop(String packageName) {
+    new AlertDialog.Builder(this)
+        .setTitle("停止 " + packageName + "？")
+        .setMessage("會強制停止此 App，未儲存的內容可能遺失；"
+            + "系統關鍵程序與 Sakura 本身不在可停止清單。")
+        .setNegativeButton("取消", null)
+        .setPositiveButton("停止", (dialog, which) -> runRootTask("停止中…", () -> {
+          RootTools.Result result = RootTools.forceStop(packageName);
+          return result.ok ? "已停止 " + packageName
+              : "停止失敗：" + firstLine(result.output);
+        }))
+        .show();
+  }
+
+  private static String firstLine(String value) {
+    if (value == null || value.isEmpty()) return "未知原因";
+    int newline = value.indexOf('\n');
+    return newline < 0 ? value : value.substring(0, newline);
+  }
+
+  /** Refreshes every dashboard chart from device snapshot + LINE perf report. */
+  private void refreshDashboard() { refreshDashboard(true); }
+
+  private void refreshDashboard(boolean animate) {
+    if (dashGauge == null) return;
+    try {
+      DeviceReport.Snapshot snap = DeviceReport.snapshot(this, deviceIncludeUsage);
+      dashGauge.setValue(snap.batteryLevel, snap.charging);
+      if (animate) dashGauge.animateIn(); else dashGauge.showStatic();
+      dashDeviceLine.setText(snap.deviceLabel + "\n" + snap.androidLabel);
+      StringBuilder stats = new StringBuilder();
+      stats.append("健康 ").append(snap.healthLabel);
+      if (snap.tempC > 0) {
+        stats.append(" · ").append(String.format(java.util.Locale.US, "%.1f", snap.tempC))
+            .append("°C");
+      }
+      if (snap.hasCurrent) stats.append("\n電流 ").append(snap.currentMa).append(" mA");
+      if (snap.drainPerHour >= 0) {
+        stats.append("\n耗電約 ").append(String.format(java.util.Locale.US, "%.1f",
+            snap.drainPerHour)).append("%/小時");
+      } else {
+        stats.append(snap.charging ? "\n充電中" + snap.pluggedLabel : "\n耗電估算取樣中");
+      }
+      stats.append("\n熱狀態 ").append(snap.thermalLabel);
+      if (snap.refreshRate > 0) {
+        stats.append(" · ").append(Math.round(snap.refreshRate)).append("Hz");
+      }
+      if (snap.powerSave) stats.append(" · 省電模式");
+      stats.append("\n").append(snap.networkLabel);
+      dashBatteryStats.setText(stats.toString());
+
+      dashRamLabel.setText("RAM 使用 " + Math.round(snap.ramUsedPct) + "%（可用 "
+          + DeviceReport.formatGb(snap.ramAvail) + " / "
+          + DeviceReport.formatGb(snap.ramTotal) + "，壓力 " + snap.pressureLabel + "）");
+      dashRamBar.setValue(snap.ramUsedPct, true);
+      if (animate) dashRamBar.animateIn(); else dashRamBar.showStatic();
+      dashStorageLabel.setText("儲存使用 " + Math.round(snap.storageUsedPct) + "%（可用 "
+          + DeviceReport.formatGb(snap.storageFree) + " / "
+          + DeviceReport.formatGb(snap.storageTotal) + "）");
+      dashStorageBar.setValue(snap.storageUsedPct, true);
+      if (animate) dashStorageBar.animateIn(); else dashStorageBar.showStatic();
+
+      // Battery trend from samples.
+      List<float[]> batteryPoints = new ArrayList<>();
+      for (long[] sample : snap.batterySamples) {
+        batteryPoints.add(new float[] {sample[0] / 60000f, sample[1]});
+      }
+      dashBatteryTrend.setPoints(batteryPoints,
+          "取樣不足：隔一段時間再回來，趨勢會自己長出來");
+      if (animate) dashBatteryTrend.animateIn(); else dashBatteryTrend.showStatic();
+      dashBatteryCaption.setText("電池電量取樣 " + snap.batterySamples.size()
+          + " 筆（開啟本頁時記錄，保留 7 天）"
+          + (snap.drainPerHour >= 0
+              ? " · 耗電約 " + String.format(java.util.Locale.US, "%.1f", snap.drainPerHour)
+                  + "%/小時" : ""));
+
+      // Top apps bar chart.
+      List<PerfDashboard.HBarView.Row> appRows = new ArrayList<>();
+      for (DeviceReport.AppUsage usage : snap.topApps24h) {
+        appRows.add(new PerfDashboard.HBarView.Row(usage.label,
+            usage.foregroundMs / 60000.0, DeviceReport.formatDuration(usage.foregroundMs)));
+      }
+      dashTopApps.setRows(appRows, snap.usageGranted
+          ? "尚無前景使用資料"
+          : "尚未授權「使用情形存取權」，按下方按鈕開啟");
+      if (animate) dashTopApps.animateIn(); else dashTopApps.showStatic();
+      String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.TAIWAN)
+          .format(new java.util.Date());
+      if (dashStatusLine != null) {
+        dashStatusLine.setText(snap.error.isEmpty()
+            ? "狀態：已更新 " + time + " · 每 2 秒自動更新"
+            : "狀態：" + snap.error + "（" + time + "）");
+      }
+    } catch (Throwable error) {
+      // 1.2.1: never blank silently — show the reason on the page.
+      if (dashStatusLine != null) {
+        dashStatusLine.setText("狀態：讀取失敗 " + error.getClass().getSimpleName()
+            + "，請按重新整理；仍失敗請截圖此行回報");
+      }
+      if (dashDeviceLine != null && dashDeviceLine.getText().length() == 0) {
+        dashDeviceLine.setText("裝置資訊讀取失敗");
+      }
+    }
+    refreshDashboardLine(animate);
+  }
+
+  /** Parses the 1.0.1 LINE perf report into heap bar, jank stats and trend. */
+  private void refreshDashboardLine(boolean animate) {
+    String report = ProbeReceiver.perfText(this);
+    if (report == null) {
+      dashLineStats.setText("尚無 LINE 效能報告：需 NPatch 重新打包 LINE（嵌入 Sakura）並開啟 LINE 使用一段時間，報告會自動回傳；也可按下方重新整理向 LINE 索取。");
+      dashHeapBar.setValue(0, true);
+      dashMemoryTrend.setPoints(new ArrayList<>(), "尚無 LINE 記憶體趨勢");
+      return;
+    }
+    long heapUsed = -1, heapMax = -1, pss = -1, gc = -1;
+    long frames = -1, jank50 = -1, worst = -1, blocks = -1;
+    List<float[]> trend = new ArrayList<>();
+    java.util.regex.Matcher heapMatcher = java.util.regex.Pattern
+        .compile("heap (\\d+)/(\\d+)MB，PSS (\\d+)MB，GC 次數 (\\d+)").matcher(report);
+    if (heapMatcher.find()) {
+      heapUsed = Long.parseLong(heapMatcher.group(1));
+      heapMax = Long.parseLong(heapMatcher.group(2));
+      pss = Long.parseLong(heapMatcher.group(3));
+      gc = Long.parseLong(heapMatcher.group(4));
+    }
+    java.util.regex.Matcher frameMatcher = java.util.regex.Pattern
+        .compile("幀: 共 (\\d+)，>16ms (\\d+)，>50ms (\\d+)，>100ms (\\d+)，>500ms (\\d+)，最差 (\\d+)ms")
+        .matcher(report);
+    if (frameMatcher.find()) {
+      frames = Long.parseLong(frameMatcher.group(1));
+      jank50 = Long.parseLong(frameMatcher.group(3));
+      worst = Long.parseLong(frameMatcher.group(6));
+    }
+    java.util.regex.Matcher blockMatcher = java.util.regex.Pattern
+        .compile("主執行緒阻塞 >500ms: (\\d+) 次").matcher(report);
+    if (blockMatcher.find()) blocks = Long.parseLong(blockMatcher.group(1));
+    for (String line : report.split("\n")) {
+      String trimmed = line.trim();
+      // Trend samples: epoch,heapMB,pssMB,gc
+      if (trimmed.matches("^\\d{9,},\\d+,\\d+,\\d+$")) {
+        String[] parts = trimmed.split(",");
+        trend.add(new float[] {Long.parseLong(parts[0]) / 60f,
+            Long.parseLong(parts[1])});
+      }
+    }
+    StringBuilder stats = new StringBuilder();
+    if (heapUsed >= 0 && heapMax > 0) {
+      long pct = heapUsed * 100 / heapMax;
+      stats.append("heap ").append(heapUsed).append("/").append(heapMax)
+          .append("MB（").append(pct).append("%，守護門檻 85%/92%）");
+      dashHeapBar.setValue(pct, true);
+    } else {
+      stats.append("heap 資料解析中");
+      dashHeapBar.setValue(0, true);
+    }
+    if (animate) dashHeapBar.animateIn(); else dashHeapBar.showStatic();
+    if (pss >= 0) stats.append("\nPSS ").append(pss).append("MB · GC ").append(gc).append(" 次");
+    if (frames > 0) {
+      double jankPct = jank50 >= 0 ? jank50 * 100.0 / frames : 0;
+      stats.append("\n幀 ").append(frames).append("，>50ms 卡頓 ").append(jank50)
+          .append("（").append(String.format(java.util.Locale.US, "%.1f", jankPct))
+          .append("%），最差 ").append(worst).append("ms");
+    }
+    if (blocks >= 0) stats.append("\n主執行緒阻塞 >500ms：").append(blocks).append(" 次");
+    dashLineStats.setText(stats.toString());
+    dashMemoryTrend.setPoints(trend, "LINE 記憶體趨勢取樣不足，使用一段時間後回來看");
+    if (animate) dashMemoryTrend.animateIn(); else dashMemoryTrend.showStatic();
+    dashMemoryCaption.setText("LINE heap 趨勢（" + trend.size() + " 筆取樣）");
   }
 
   // ---- 更多 ----------------------------------------------------------------------
 
   private View buildMorePage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(pageHeader("更多", "動畫手感、外觀取色、診斷與使用說明。"));
+    root.addView(pageHeader("其他", "動畫手感、外觀取色、診斷與使用說明。"));
+    root.addView(buildSettingsSearch(TAB_MORE));
 
-    LinearLayout menu = quietGroup();
-    ((LinearLayout.LayoutParams) menu.getLayoutParams()).topMargin = 0;
+    TextView toolsLabel = text("工具", UiKit.TEXT_LABEL, colorMuted, true);
+    toolsLabel.setPadding(dp(6), dp(20), 0, 0);
+    root.addView(toolsLabel);
+    LinearLayout menu = card();
+    ((LinearLayout.LayoutParams) menu.getLayoutParams()).topMargin = dp(8);
     moreAnimSummary = new TextView(this);
     moreAppearanceSummary = new TextView(this);
     moreDiagSummary = new TextView(this);
+    TextView perfSummary = text("電池、記憶體、LINE 卡頓與 Root 工具", UiKit.TEXT_LABEL, colorMuted, false);
+    menu.addView(menuRow(UiKit.ICON_PULSE, Color.rgb(70, 160, 150), "效能儀表板", perfSummary,
+        view -> showTab(TAB_PERF, true)));
+    menu.addView(divider(72));
     menu.addView(menuRow(UiKit.ICON_ANIMATION, Color.rgb(150, 104, 180), "動畫設定", moreAnimSummary,
         view -> showDetail(DETAIL_ANIMATION, TAB_MORE, true)));
     menu.addView(divider(72));
@@ -1982,7 +3053,11 @@ public final class MainActivity extends Activity {
         view -> showDetail(DETAIL_HELP, TAB_MORE, true)));
     root.addView(menu);
 
-    LinearLayout resetCard = quietGroup();
+    TextView manageLabel = text("管理", UiKit.TEXT_LABEL, colorMuted, true);
+    manageLabel.setPadding(dp(6), dp(22), 0, 0);
+    root.addView(manageLabel);
+    LinearLayout resetCard = card();
+    ((LinearLayout.LayoutParams) resetCard.getLayoutParams()).topMargin = dp(8);
     TextView resetSummary = text("效果、分類、動畫回到預設值", UiKit.TEXT_LABEL, colorMuted, false);
     resetCard.addView(menuRow(UiKit.ICON_RESET, theme.error, "恢復預設", resetSummary,
         view -> resetSettings()));
@@ -2004,18 +3079,16 @@ public final class MainActivity extends Activity {
   // ---- 1.0 polish: settings backup (export / import) ---------------------------
   // Backup JSON reuses the existing key names (EffectSettings.KEY_*) and the
   // existing categories config format (Categories.configToJson, nested under
-  // "categories"). The LLM API key is NEVER exported and never imported: it
-  // stays in the module-app private secrets prefs. An endpoint carrying a
-  // query string or userinfo (where a token could hide) is also left out.
+  // "categories"). Legacy translation/LLM fields in old backups are ignored.
   private static final int BACKUP_VERSION = 1;
   private static final int BACKUP_MAX_CHARS = 1024 * 1024;
 
   private View buildBackupCard() {
     LinearLayout card = card();
-    card.addView(text("備份與還原", UiKit.TEXT_HEADLINE, colorTitle, true));
+    card.addView(text("備份與還原", 13, theme.section, false));
     TextView sub = text(
-        "把效果、分類、翻譯與動畫設定匯出成 JSON，換手機或重裝後貼回來還原。"
-            + "備份不含 LLM API key；含分類指派的聊天 ID，請妥善保管、不要公開分享。",
+        "把效果、分類與動畫設定匯出成 JSON，換手機或重裝後貼回來還原。"
+            + "含分類指派的聊天 ID，請妥善保管、不要公開分享。",
         UiKit.TEXT_LABEL, colorMuted, false);
     sub.setPadding(0, dp(3), 0, dp(12));
     sub.setLineSpacing(0, 1.35f);
@@ -2040,14 +3113,6 @@ public final class MainActivity extends Activity {
     return card;
   }
 
-  /** Endpoint safe to export: plain https URL without query/userinfo secrets. */
-  private static String exportableEndpoint(String endpoint) {
-    if (endpoint == null) return "";
-    String trimmed = endpoint.trim();
-    if (trimmed.contains("?") || trimmed.contains("@") || trimmed.contains("#")) return "";
-    return trimmed;
-  }
-
   private String buildBackupJson() throws org.json.JSONException {
     org.json.JSONObject settings = new org.json.JSONObject();
     settings.put(EffectSettings.KEY_EFFECT, effect);
@@ -2065,16 +3130,50 @@ public final class MainActivity extends Activity {
     settings.put(EffectSettings.KEY_FOLDER_SWITCH_ANIM, folderSwitchAnim);
     settings.put(EffectSettings.KEY_BOTTOM_NAV_BOUNCE, bottomNavBounce);
     settings.put(EffectSettings.KEY_SWIPE_BACK, swipeBack);
-    settings.put(EffectSettings.KEY_TRANSLATE_ENABLED, translateEnabled);
-    settings.put(EffectSettings.KEY_TRANSLATE_INCOMING_TARGET, translateIncomingTarget);
-    settings.put(EffectSettings.KEY_TRANSLATE_OUTGOING_TARGET, translateOutgoingTarget);
-    settings.put(EffectSettings.KEY_TRANSLATE_ENGINE, translateEngine);
-    settings.put(EffectSettings.KEY_LLM_ENDPOINT, exportableEndpoint(llmEndpoint));
-    settings.put(EffectSettings.KEY_LLM_MODEL, llmModel == null ? "" : llmModel);
     settings.put(EffectSettings.KEY_MATERIAL_YOU, materialYou);
-    // Deliberately absent: KEY_LLM_API_KEY (secret, stays on this device).
+    settings.put(EffectSettings.KEY_PERF_DIAG, perfDiagEnabled);
+    settings.put(EffectSettings.KEY_PERF_GUARD, perfGuardEnabled);
+    settings.put(EffectSettings.KEY_ACCENT_COLOR, accentColor);
+    settings.put(EffectSettings.KEY_AMOLED, amoled);
+    settings.put(EffectSettings.KEY_SPRING_STIFFNESS, springStiffness);
+    settings.put(EffectSettings.KEY_SPRING_DAMPING, springDampingPercent);
+    settings.put(EffectSettings.KEY_TRANSITION_MS, transitionDurationMs);
+    settings.put(EffectSettings.KEY_PARALLAX, parallaxPercent);
+    settings.put(EffectSettings.KEY_TRANSITION_DEPTH, transitionDepthPercent);
+    settings.put(EffectSettings.KEY_RUBBER_BAND, rubberBandPercent);
+    settings.put(EffectSettings.KEY_SWIPE_THRESHOLD, swipeThresholdPercent);
+    settings.put(EffectSettings.KEY_SWIPE_FLING, swipeFlingDp);
+    settings.put(EffectSettings.KEY_SWIPE_PROJECTION, swipeProjectionMs);
+    settings.put(EffectSettings.KEY_EDGE_SHADOW, edgeShadowPercent);
+    settings.put(EffectSettings.KEY_STAGGER_MS, staggerMs);
+    settings.put(EffectSettings.KEY_PRESS_DEPTH, pressDepthPercent);
+    settings.put(EffectSettings.KEY_SWITCH_POP, switchPopPercent);
+    settings.put(EffectSettings.KEY_SEGMENT_ELASTIC, segmentElasticPercent);
+    settings.put(EffectSettings.KEY_INDICATOR_RUBBER, indicatorRubberPercent);
+    settings.put(EffectSettings.KEY_LIST_SCROLL, listScrollEffect);
+    settings.put(EffectSettings.KEY_LIST_SCROLL_STRENGTH, listScrollStrength);
+    settings.put(EffectSettings.KEY_SHIMMER, shimmerEnabled);
+    settings.put(EffectSettings.KEY_SHIMMER_SPEED, shimmerSpeedPercent);
+    settings.put(EffectSettings.KEY_BANNER_STYLE, bannerStyle);
+    settings.put(EffectSettings.KEY_BANNER_HOLD_MS, bannerHoldMs);
+    settings.put(EffectSettings.KEY_LOADING_STYLE, loadingStyle);
+    settings.put(EffectSettings.KEY_HERO_MORPH, heroMorphEnabled);
+    settings.put(EffectSettings.KEY_HERO_MORPH_PERCENT, heroMorphPercent);
+    settings.put(EffectSettings.KEY_MESSAGE_BOUNCE, messageBouncePercent);
+    settings.put(EffectSettings.KEY_NAV_BOUNCE, navBouncePercent);
+    settings.put(EffectSettings.KEY_FOLDER_SLIDE_DP, folderSlideDp);
+    settings.put(EffectSettings.KEY_FOLDER_FADE, folderFadePercent);
+    settings.put(EffectSettings.KEY_PARTICLE_SWAY, particleSwayPercent);
+    settings.put(EffectSettings.KEY_PARTICLE_SPIN, particleSpinPercent);
+    settings.put(EffectSettings.KEY_PARTICLE_WIND, particleWindPercent);
+    settings.put(EffectSettings.KEY_SCROLL_SMOOTH, scrollSmoothPercent);
+    settings.put(EffectSettings.KEY_SCROLL_FRICTION, scrollFrictionPercent);
+    settings.put(EffectSettings.KEY_SCROLL_OVERSCROLL, scrollOverscrollPercent);
+    settings.put(EffectSettings.KEY_SCROLL_FRAME_GUARD, scrollFrameGuard);
+    settings.put(EffectSettings.KEY_CLICK_ZOOM_START, clickZoomStartPercent);
+    settings.put(EffectSettings.KEY_CLICK_ZOOM_DIM, clickZoomDimPercent);
     org.json.JSONObject root = new org.json.JSONObject();
-    root.put("app", "Sakura Always");
+    root.put("app", "Sakura");
     root.put("backupVersion", BACKUP_VERSION);
     root.put("exportedAt", System.currentTimeMillis());
     root.put("appVersion", appVersionName());
@@ -2087,9 +3186,9 @@ public final class MainActivity extends Activity {
     try {
       Intent intent = new Intent(Intent.ACTION_SEND);
       intent.setType("text/plain");
-      intent.putExtra(Intent.EXTRA_SUBJECT, "Sakura Always 設定備份");
+      intent.putExtra(Intent.EXTRA_SUBJECT, "Sakura 設定備份");
       intent.putExtra(Intent.EXTRA_TEXT, buildBackupJson());
-      startActivity(Intent.createChooser(intent, "匯出 Sakura Always 備份"));
+      startActivity(Intent.createChooser(intent, "匯出 Sakura 備份"));
     } catch (Throwable t) {
       Toast.makeText(this, "匯出失敗，請再試一次", Toast.LENGTH_SHORT).show();
     }
@@ -2114,7 +3213,7 @@ public final class MainActivity extends Activity {
     new AlertDialog.Builder(this)
         .setTitle("匯入備份")
         .setMessage("貼上先前匯出的 JSON。套用前會先驗證並顯示內容摘要，"
-            + "目前的設定與分類會被備份取代；LLM API key 不會被匯入或覆蓋。")
+            + "目前的設定與分類會被備份取代。")
         .setView(wrap)
         .setNegativeButton("取消", null)
         .setPositiveButton("驗證", (dialog, which) -> validateImport(input.getText().toString()))
@@ -2123,9 +3222,8 @@ public final class MainActivity extends Activity {
 
   /** Parsed + validated backup, ready for the confirm dialog. */
   private static final class BackupData {
-    EffectSettings settings; // llmApiKey always empty here; current key is kept
+    EffectSettings settings;
     Categories.Config categories; // null when the backup has no categories
-    boolean containedApiKey;
   }
 
   private static IllegalArgumentException badField(String field) {
@@ -2158,7 +3256,7 @@ public final class MainActivity extends Activity {
       throw new IllegalArgumentException("沒有貼上任何內容");
     }
     if (raw.length() > BACKUP_MAX_CHARS) {
-      throw new IllegalArgumentException("備份內容太長，不像是 Sakura Always 的備份");
+      throw new IllegalArgumentException("備份內容太長，不像是 Sakura 的備份");
     }
     org.json.JSONObject root;
     try {
@@ -2168,7 +3266,7 @@ public final class MainActivity extends Activity {
     }
     int version = backupInt(root, "backupVersion", BACKUP_VERSION);
     if (version > BACKUP_VERSION) {
-      throw new IllegalArgumentException("備份版本較新，請先更新 Sakura Always");
+      throw new IllegalArgumentException("備份版本較新，請先更新 Sakura");
     }
     org.json.JSONObject settingsJson = root.optJSONObject("settings");
     org.json.JSONObject categoriesJson = root.optJSONObject("categories");
@@ -2181,8 +3279,7 @@ public final class MainActivity extends Activity {
     }
     BackupData data = new BackupData();
     if (settingsJson != null) {
-      data.containedApiKey = settingsJson.has(EffectSettings.KEY_LLM_API_KEY)
-          && !settingsJson.optString(EffectSettings.KEY_LLM_API_KEY, "").isEmpty();
+      // Legacy translation/LLM fields are deliberately not read or validated.
       String importedEffect = backupString(settingsJson, EffectSettings.KEY_EFFECT, effect);
       if (EffectSettings.normalizeEffect(importedEffect) == null) {
         throw badField(EffectSettings.KEY_EFFECT);
@@ -2196,27 +3293,22 @@ public final class MainActivity extends Activity {
       if (!EffectSettings.isKnownMessageAnim(message)) {
         throw badField(EffectSettings.KEY_MESSAGE_ANIM);
       }
-      String incoming = backupString(settingsJson,
-          EffectSettings.KEY_TRANSLATE_INCOMING_TARGET, translateIncomingTarget);
-      String outgoing = backupString(settingsJson,
-          EffectSettings.KEY_TRANSLATE_OUTGOING_TARGET,
-          backupString(settingsJson, EffectSettings.KEY_TRANSLATE_TARGET,
-              translateOutgoingTarget));
-      if (!EffectSettings.isKnownTarget(incoming) || !EffectSettings.isKnownTarget(outgoing)) {
-        throw new IllegalArgumentException("翻譯目標語言不正確");
+      String listScroll = backupString(settingsJson, EffectSettings.KEY_LIST_SCROLL,
+          listScrollEffect);
+      if (!EffectSettings.isKnownListScroll(listScroll)) {
+        throw badField(EffectSettings.KEY_LIST_SCROLL);
       }
-      String engine = backupString(settingsJson, EffectSettings.KEY_TRANSLATE_ENGINE,
-          translateEngine);
-      if (!EffectSettings.ENGINE_GOOGLE.equals(engine)
-          && !EffectSettings.ENGINE_LLM.equals(engine)) {
-        throw badField(EffectSettings.KEY_TRANSLATE_ENGINE);
+      String banner = backupString(settingsJson, EffectSettings.KEY_BANNER_STYLE, bannerStyle);
+      if (!EffectSettings.isKnownBanner(banner)) {
+        throw badField(EffectSettings.KEY_BANNER_STYLE);
       }
-      String endpoint = backupString(settingsJson, EffectSettings.KEY_LLM_ENDPOINT, llmEndpoint);
-      if (!endpoint.isEmpty() && !endpoint.startsWith("https://")) {
-        throw new IllegalArgumentException("LLM endpoint 必須是 https:// 開頭");
+      String loading = backupString(settingsJson, EffectSettings.KEY_LOADING_STYLE,
+          loadingStyle);
+      if (!EffectSettings.isKnownLoading(loading)) {
+        throw badField(EffectSettings.KEY_LOADING_STYLE);
       }
-      // EffectSettings constructor clamps every numeric range and re-validates
-      // enums; the API key slot is forced empty so an imported key is ignored.
+      // EffectSettings constructor clamps every numeric range and re-validates enums.
+      // 1.5.1 tuning keys are optional: old backups keep current tuning values.
       data.settings = new EffectSettings(
           importedEffect,
           backupInt(settingsJson, EffectSettings.KEY_SIZE, sizePercent),
@@ -2233,10 +3325,49 @@ public final class MainActivity extends Activity {
           backupBool(settingsJson, EffectSettings.KEY_SWIPE_BACK, swipeBack),
           backupInt(settingsJson, EffectSettings.KEY_PAGE_EFFECTS, pageEffectsMask),
           backupBool(settingsJson, EffectSettings.KEY_SHOW_UNREAD_FOLDER, showUnreadFolder),
-          backupBool(settingsJson, EffectSettings.KEY_TRANSLATE_ENABLED, translateEnabled),
-          incoming, outgoing, engine, endpoint,
-          backupString(settingsJson, EffectSettings.KEY_LLM_MODEL, llmModel),
-          "", backupBool(settingsJson, EffectSettings.KEY_MATERIAL_YOU, materialYou));
+          backupBool(settingsJson, EffectSettings.KEY_MATERIAL_YOU, materialYou),
+          backupBool(settingsJson, EffectSettings.KEY_PERF_DIAG, perfDiagEnabled),
+          backupBool(settingsJson, EffectSettings.KEY_PERF_GUARD, perfGuardEnabled),
+          backupInt(settingsJson, EffectSettings.KEY_ACCENT_COLOR, accentColor),
+          backupBool(settingsJson, EffectSettings.KEY_AMOLED, amoled),
+          backupInt(settingsJson, EffectSettings.KEY_SPRING_STIFFNESS, springStiffness),
+          backupInt(settingsJson, EffectSettings.KEY_SPRING_DAMPING, springDampingPercent),
+          backupInt(settingsJson, EffectSettings.KEY_TRANSITION_MS, transitionDurationMs),
+          backupInt(settingsJson, EffectSettings.KEY_PARALLAX, parallaxPercent),
+          backupInt(settingsJson, EffectSettings.KEY_TRANSITION_DEPTH, transitionDepthPercent),
+          backupInt(settingsJson, EffectSettings.KEY_RUBBER_BAND, rubberBandPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SWIPE_THRESHOLD, swipeThresholdPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SWIPE_FLING, swipeFlingDp),
+          backupInt(settingsJson, EffectSettings.KEY_SWIPE_PROJECTION, swipeProjectionMs),
+          backupInt(settingsJson, EffectSettings.KEY_EDGE_SHADOW, edgeShadowPercent),
+          backupInt(settingsJson, EffectSettings.KEY_STAGGER_MS, staggerMs),
+          backupInt(settingsJson, EffectSettings.KEY_PRESS_DEPTH, pressDepthPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SWITCH_POP, switchPopPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SEGMENT_ELASTIC, segmentElasticPercent),
+          backupInt(settingsJson, EffectSettings.KEY_INDICATOR_RUBBER, indicatorRubberPercent),
+          listScroll,
+          backupInt(settingsJson, EffectSettings.KEY_LIST_SCROLL_STRENGTH, listScrollStrength),
+          backupBool(settingsJson, EffectSettings.KEY_SHIMMER, shimmerEnabled),
+          backupInt(settingsJson, EffectSettings.KEY_SHIMMER_SPEED, shimmerSpeedPercent),
+          banner,
+          backupInt(settingsJson, EffectSettings.KEY_BANNER_HOLD_MS, bannerHoldMs),
+          loading,
+          backupBool(settingsJson, EffectSettings.KEY_HERO_MORPH, heroMorphEnabled),
+          backupInt(settingsJson, EffectSettings.KEY_HERO_MORPH_PERCENT, heroMorphPercent),
+          backupInt(settingsJson, EffectSettings.KEY_MESSAGE_BOUNCE, messageBouncePercent),
+          backupInt(settingsJson, EffectSettings.KEY_NAV_BOUNCE, navBouncePercent),
+          backupInt(settingsJson, EffectSettings.KEY_FOLDER_SLIDE_DP, folderSlideDp),
+          backupInt(settingsJson, EffectSettings.KEY_FOLDER_FADE, folderFadePercent),
+          backupInt(settingsJson, EffectSettings.KEY_PARTICLE_SWAY, particleSwayPercent),
+          backupInt(settingsJson, EffectSettings.KEY_PARTICLE_SPIN, particleSpinPercent),
+          backupInt(settingsJson, EffectSettings.KEY_PARTICLE_WIND, particleWindPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SCROLL_SMOOTH, scrollSmoothPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SCROLL_FRICTION, scrollFrictionPercent),
+          backupInt(settingsJson, EffectSettings.KEY_SCROLL_OVERSCROLL,
+              scrollOverscrollPercent),
+          backupBool(settingsJson, EffectSettings.KEY_SCROLL_FRAME_GUARD, scrollFrameGuard),
+          backupInt(settingsJson, EffectSettings.KEY_CLICK_ZOOM_START, clickZoomStartPercent),
+          backupInt(settingsJson, EffectSettings.KEY_CLICK_ZOOM_DIM, clickZoomDimPercent));
     }
     if (categoriesJson != null) {
       data.categories = Categories.parseConfig(categoriesJson.toString());
@@ -2265,14 +3396,11 @@ public final class MainActivity extends Activity {
       summary.append("效果：").append(EFFECT_LABELS[effectIdFor(s.effect)])
           .append("・大小 ").append(s.sizePercent).append("%・速度 ")
           .append(s.speedPercent).append("%・密度 ").append(s.densityPercent).append("%\n")
-          .append("翻譯：").append(s.translateEnabled
-              ? (EffectSettings.ENGINE_LLM.equals(s.translateEngine) ? "LLM API" : "免費 Google")
-                  + "・對方→" + EffectSettings.targetLabel(s.translateIncomingTarget)
-                  + "・我→" + EffectSettings.targetLabel(s.translateOutgoingTarget)
-              : "關閉")
-          .append("\n動畫速度：").append(s.animSpeedPercent)
+          .append("動畫速度：").append(s.animSpeedPercent)
           .append("%・右滑返回").append(s.swipeBack ? "開" : "關")
-          .append("\n外觀：").append(s.materialYou ? "Material You" : "櫻花粉主題");
+          .append("\n外觀：").append(s.materialYou ? "Material You" : "櫻花粉主題")
+          .append(s.amoled ? "・AMOLED 純黑" : "")
+          .append(s.accentColor != 0 ? "・自訂 accent" : "");
     }
     if (data.categories != null) {
       if (summary.length() > 0) summary.append("\n");
@@ -2280,9 +3408,6 @@ public final class MainActivity extends Activity {
           .append(" 個・已指派 ").append(data.categories.assignments.size()).append(" 個聊天");
     }
     summary.append("\n\n套用後會取代目前設定並同步到 LINE。");
-    if (data.containedApiKey) {
-      summary.append("\n備份裡含有 API key，將被忽略，保留目前裝置上的 key。");
-    }
     new AlertDialog.Builder(this)
         .setTitle("套用這份備份？")
         .setMessage(summary.toString())
@@ -2303,17 +3428,17 @@ public final class MainActivity extends Activity {
       nativeMergeEnabled = s.nativeMergeEnabled;
       pageEffectsMask = s.pageEffectsMask;
       showUnreadFolder = s.showUnreadFolder;
-      translateEnabled = s.translateEnabled;
-      translateIncomingTarget = s.translateIncomingTarget;
-      translateOutgoingTarget = s.translateOutgoingTarget;
-      translateEngine = s.translateEngine;
-      llmEndpoint = s.llmEndpoint;
-      llmModel = s.llmModel;
-      // llmApiKey intentionally untouched: backups never carry the secret.
-      materialYouChanged = materialYou != s.materialYou;
+      materialYouChanged = materialYou != s.materialYou || accentColor != s.accentColor
+          || amoled != s.amoled;
       materialYou = s.materialYou;
+      amoled = s.amoled;
+      accentColor = s.accentColor;
+      perfDiagEnabled = s.perfDiagEnabled;
+      perfGuardEnabled = s.perfGuardEnabled;
+      loadTuningFrom(s);
       applyAnimationPreset(s.animSpeedPercent, s.transitionStyle, s.messageAnim,
           s.stickerSpeedPercent, s.folderSwitchAnim, s.bottomNavBounce, s.swipeBack, false);
+      refreshTuningUi();
     }
     if (data.categories != null) {
       config = data.categories;
@@ -2335,21 +3460,6 @@ public final class MainActivity extends Activity {
     if (categoriesSwitch != null) categoriesSwitch.setChecked(categoriesEnabled);
     if (nativeMergeSwitch != null) nativeMergeSwitch.setChecked(nativeMergeEnabled);
     if (unreadFolderSwitch != null) unreadFolderSwitch.setChecked(showUnreadFolder);
-    if (translateSwitch != null) translateSwitch.setChecked(translateEnabled);
-    if (incomingSegmented != null) {
-      incomingSegmented.setSelected(indexOfValue(TARGET_VALUES, translateIncomingTarget), true);
-    }
-    if (outgoingSegmented != null) {
-      outgoingSegmented.setSelected(indexOfValue(TARGET_VALUES, translateOutgoingTarget), true);
-    }
-    if (engineSegmented != null) {
-      engineSegmented.setSelected(indexOfValue(ENGINE_VALUES, translateEngine), true);
-    }
-    refreshLlmFieldsVisibility(false);
-    refreshTranslateExamples();
-    // setText fires the field watcher, which re-stores the same value.
-    if (llmEndpointInput != null) llmEndpointInput.setText(llmEndpoint);
-    if (llmModelInput != null) llmModelInput.setText(llmModel);
     refreshCategoryChips();
     refreshChatChecklist();
     refreshEffectTiles();
@@ -2367,12 +3477,12 @@ public final class MainActivity extends Activity {
 
   private View buildAboutCard() {
     LinearLayout card = card();
-    card.addView(text("關於", UiKit.TEXT_HEADLINE, colorTitle, true));
+    card.addView(text("關於", 13, theme.section, false));
     String versionName = appVersionName();
     TextView intro = text(
-        "Sakura Always " + (versionName.isEmpty() ? "" : versionName)
+        "Sakura " + (versionName.isEmpty() ? "" : versionName)
             + "（" + appVersionCode() + "）\n讓 LINE 聊天室整年飄著你喜歡的東西："
-            + "飄落效果、原生聊天室分類、AI 翻譯與 iOS 風格動畫。",
+            + "飄落效果、原生聊天室分類與 iOS 風格動畫。",
         UiKit.TEXT_LABEL, colorMuted, false);
     intro.setPadding(0, dp(6), 0, 0);
     intro.setLineSpacing(0, 1.4f);
@@ -2382,10 +3492,8 @@ public final class MainActivity extends Activity {
         "靈感來自 Knot 對 LINE 客製體驗的探索；本專案為獨立實作，"
             + "未複製 Knot 的程式碼。模組載入使用 NPatch 與 libxposed API。"));
     card.addView(aboutBlock("隱私摘要",
-        "設定與分類只存在你的裝置上。翻譯時，只有你點選的訊息／輸入文字會送到"
-            + "翻譯服務（免費版送到 Google；LLM 版送到你填的 API），不點就不送，"
-            + "文字不寫入紀錄或診斷。LLM API key 只存在本 App 私有空間，"
-            + "不會寫入 LINE 快取，也不會出現在備份裡。檢查更新只向 GitHub 查詢"
+        "設定與分類只存在你的裝置上，不會送到任何伺服器。"
+            + "檢查更新只向 GitHub 查詢"
             + "最新版本，不送出任何資料。診斷只收集類別／方法名稱與堆疊框架，"
             + "不含聊天名稱或 ID。"));
 
@@ -2430,7 +3538,7 @@ public final class MainActivity extends Activity {
 
   private View buildVersionCard() {
     LinearLayout card = quietGroup();
-    TextView heading = text("版本", UiKit.TEXT_HEADLINE, colorTitle, true);
+    TextView heading = text("版本", 13, theme.section, false);
     heading.setPadding(dp(8), 0, 0, 0);
     card.addView(heading);
     LinearLayout versionRow = new LinearLayout(this);
@@ -2447,7 +3555,7 @@ public final class MainActivity extends Activity {
     dotParams.setMargins(0, 0, dp(8), 0);
     versionRow.addView(goldDot, dotParams);
     String versionName = appVersionName();
-    versionRow.addView(text("Sakura Always " + (versionName.isEmpty() ? "?" : versionName)
+    versionRow.addView(text("Sakura " + (versionName.isEmpty() ? "?" : versionName)
             + "（" + appVersionCode() + "）",
         UiKit.TEXT_BODY, colorText, false));
     card.addView(versionRow);
@@ -2500,7 +3608,7 @@ public final class MainActivity extends Activity {
         connection.setConnectTimeout(10000);
         connection.setReadTimeout(15000);
         connection.setRequestProperty("Accept", "application/vnd.github+json");
-        connection.setRequestProperty("User-Agent", "SakuraAlways/" + appVersionName());
+        connection.setRequestProperty("User-Agent", "Sakura/" + appVersionName());
         int code = connection.getResponseCode();
         if (code == 404) {
           message = "GitHub 上還沒有 Release。";
@@ -2561,11 +3669,8 @@ public final class MainActivity extends Activity {
 
   // ---- detail: 動畫設定 -----------------------------------------------------------
 
-  private static final String[] TRANSITION_OPTIONS = {"LINE 預設", "iOS 滑入", "iOS 縮放", "無動畫"};
-  private static final String[] TRANSITION_VALUES = {
-      EffectSettings.TRANSITION_DEFAULT, EffectSettings.TRANSITION_IOS_PUSH,
-      EffectSettings.TRANSITION_IOS_ZOOM, EffectSettings.TRANSITION_NONE
-  };
+  // 1.5.0 transition list (values/names/descs live in EffectSettings).
+  private static final String[] TRANSITION_VALUES = EffectSettings.TRANSITION_VALUES;
   private static final String[] MESSAGE_OPTIONS = {"LINE 預設", "iOS 彈跳", "關閉"};
   private static final String[] MESSAGE_VALUES = {
       EffectSettings.MESSAGE_DEFAULT, EffectSettings.MESSAGE_IOS_BOUNCE,
@@ -2574,60 +3679,72 @@ public final class MainActivity extends Activity {
 
   private View buildAnimationDetailPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(detailHeader("動畫設定",
-        "仿照 iOS／Telegram 的動畫手感：畫面從右邊滑入，聊天室往右滑可返回。"
-            + "預設全部是 LINE 原本的樣子，調整後即時同步到 LINE，不用重新打包。"));
+    root.addView(detailHeader("動畫",
+        "整體速度、畫面轉場與右滑返回。聊天室進出以滑入動畫呈現，"
+            + "右滑返回維持自己的手勢動畫。"));
 
     LinearLayout hero = card();
     ((LinearLayout.LayoutParams) hero.getLayoutParams()).topMargin = 0;
     hero.setPadding(dp(14), dp(14), dp(14), dp(14));
     hero.addView(buildAnimationPreview());
-    LinearLayout presets = new LinearLayout(this);
-    presets.setOrientation(LinearLayout.HORIZONTAL);
-    presets.setPadding(0, dp(10), 0, 0);
-    // iOS preset is deliberately slim for smoothness: system window transition +
-    // swipe-back only. Experimental observers stay off unless enabled manually.
-    presets.addView(actionButton("iOS 風格", view -> applyAnimationPreset(
-        120, EffectSettings.TRANSITION_IOS_PUSH, EffectSettings.MESSAGE_DEFAULT,
-        100, false, false, true, true)));
-    presets.addView(actionButton("極速", view -> applyAnimationPreset(
-        200, EffectSettings.TRANSITION_NONE, EffectSettings.MESSAGE_OFF,
-        100, false, false, true, true)));
-    presets.addView(actionButton("恢復預設", view -> applyAnimationPreset(
-        100, EffectSettings.TRANSITION_DEFAULT, EffectSettings.MESSAGE_DEFAULT,
-        100, false, false, false, true)));
-    hero.addView(presets);
     root.addView(hero);
 
     LinearLayout speedCard = card();
-    speedCard.addView(text("速度", UiKit.TEXT_HEADLINE, colorTitle, true));
+    speedCard.addView(text("速度", 13, theme.section, false));
     animSpeedValue = new TextView(this);
-    animSpeedSeek = addSlider(speedCard, "全域動畫速度（0% = 關閉動畫）",
+    animSpeedSeek = addSlider(speedCard, "整體速度",
         EffectSettings.MIN_ANIM_SPEED, EffectSettings.MAX_ANIM_SPEED, animSpeedPercent,
         animSpeedValue, value -> animSpeedPercent = value);
-    stickerSpeedValue = new TextView(this);
-    stickerSpeedSeek = addSlider(speedCard, "貼圖動畫速度（實驗性）",
-        EffectSettings.MIN_STICKER_SPEED, EffectSettings.MAX_STICKER_SPEED,
-        stickerSpeedPercent, stickerSpeedValue, value -> stickerSpeedPercent = value);
     root.addView(speedCard);
 
     LinearLayout transitionCard = card();
-    transitionCard.addView(text("畫面轉場", UiKit.TEXT_HEADLINE, colorTitle, true));
+    transitionCard.addView(text("畫面轉場", 13, theme.section, false));
     TextView transitionNote = text(
-        "iOS 滑入：新畫面從右滑入、舊畫面往左滑出；返回時反向。轉場由系統合成，"
-            + "時長固定，全域速度不影響轉場本身。iOS 縮放：縮放淡入為主。",
+        "點選即套用到 LINE 畫面轉場並在上方預覽；全域速度滑桿會縮放轉場時長。"
+            + "聊天室進出：iOS 滑入與底部彈出照樣式滑動，其他樣式在聊天室自動改用 iOS 滑入防閃爍（其他畫面照原樣式）；系統預設在聊天室也用 iOS 滑入；"
+            + "右滑返回維持自己的手勢動畫。",
         UiKit.TEXT_LABEL, colorMuted, false);
-    transitionNote.setPadding(0, dp(3), 0, dp(12));
+    transitionNote.setPadding(0, dp(3), 0, dp(6));
     transitionNote.setLineSpacing(0, 1.35f);
     transitionCard.addView(transitionNote);
-    transitionSegmented = new UiKit.Segmented(this, theme, TRANSITION_OPTIONS, UiKit.TEXT_LABEL);
-    transitionSegmented.setSelected(indexOfValue(TRANSITION_VALUES, transitionStyle), false);
-    transitionSegmented.setListener(index -> {
-      transitionStyle = TRANSITION_VALUES[index];
-      applySettings(true);
-      playAnimationPreview();
-    });
-    transitionCard.addView(transitionSegmented);
+    transitionChecks.clear();
+    for (int i = 0; i < TRANSITION_VALUES.length; i++) {
+      final int index = i;
+      if (i > 0) transitionCard.addView(divider(0));
+      LinearLayout row = new LinearLayout(this);
+      row.setOrientation(LinearLayout.HORIZONTAL);
+      row.setGravity(Gravity.CENTER_VERTICAL);
+      row.setLayoutParams(new LinearLayout.LayoutParams(
+          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+      row.setMinimumHeight(dp(54));
+      row.setPadding(0, dp(9), 0, dp(9));
+      row.setBackground(new RippleDrawable(
+          ColorStateList.valueOf(colorPrimaryContainer), null,
+          UiKit.rounded(Color.WHITE, dp(UiKit.RADIUS_TILE), 0, 0)));
+      row.setClickable(true);
+      LinearLayout texts = new LinearLayout(this);
+      texts.setOrientation(LinearLayout.VERTICAL);
+      texts.setPadding(0, 0, dp(8), 0);
+      texts.addView(text(EffectSettings.TRANSITION_NAMES[i], UiKit.TEXT_BODY, colorText, false));
+      TextView desc = text(EffectSettings.TRANSITION_DESCS[i], UiKit.TEXT_LABEL, colorMuted, false);
+      desc.setPadding(0, dp(2), 0, 0);
+      texts.addView(desc);
+      row.addView(texts, new LinearLayout.LayoutParams(0,
+          LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+      TextView check = text("", 20, colorAccent, true);
+      check.setGravity(Gravity.CENTER);
+      transitionChecks.add(check);
+      row.addView(check, new LinearLayout.LayoutParams(dp(28), dp(28)));
+      row.setOnClickListener(view -> {
+        transitionStyle = TRANSITION_VALUES[index];
+        refreshTransitionChecks();
+        applySettings(true);
+        playAnimationPreview();
+      });
+      UiKit.pressable(row, 0.98f);
+      transitionCard.addView(row);
+    }
+    refreshTransitionChecks();
     transitionCard.addView(sectionLabel("訊息動畫（實驗性）"));
     messageSegmented = new UiKit.Segmented(this, theme, MESSAGE_OPTIONS, UiKit.TEXT_BODY);
     messageSegmented.setSelected(indexOfValue(MESSAGE_VALUES, messageAnim), false);
@@ -2647,7 +3764,7 @@ public final class MainActivity extends Activity {
     root.addView(transitionCard);
 
     LinearLayout gestureCard = card();
-    gestureCard.addView(text("手勢與細節", UiKit.TEXT_HEADLINE, colorTitle, true));
+    gestureCard.addView(text("手勢與細節", 13, theme.section, false));
     swipeBackSwitch = new Switch(this);
     gestureCard.addView(switchRow(swipeBackSwitch, "右滑返回",
         "像 Telegram 一樣：在聊天室從左邊緣往右拖，畫面跟著手指移動，"
@@ -2664,7 +3781,386 @@ public final class MainActivity extends Activity {
     gestureCard.addView(switchRow(bottomNavSwitch, "底部導航彈跳（實驗性）", "", bottomNavBounce,
         checked -> { bottomNavBounce = checked; if (!refreshingAnimUi) applySettings(true); }));
     root.addView(gestureCard);
+    LinearLayout stickerCard = card();
+    stickerCard.addView(text("貼圖", 13, theme.section, false));
+    stickerSpeedValue = new TextView(this);
+    stickerSpeedSeek = addSlider(stickerCard, "貼圖動畫速度（實驗性）",
+        EffectSettings.MIN_STICKER_SPEED, EffectSettings.MAX_STICKER_SPEED,
+        stickerSpeedPercent, stickerSpeedValue, value -> stickerSpeedPercent = value);
+    root.addView(stickerCard);
     return pageScroll(root);
+  }
+
+  // ---- 1.5.1 fine-grained tuning cards (Knot-style list, sliders) ----
+
+  private interface TuningSetter { void set(int value); }
+
+  private void tuningSlider(LinearLayout card, String key, String label,
+      int min, int max, int initial, String unit, TuningSetter setter) {
+    TextView value = new TextView(this);
+    SeekBar seek = addSliderUnit(card, label, min, max, initial, unit, value,
+        v -> {
+          setter.set(v);
+          Motion.configure(currentSettings());
+          // Advanced duplicates keep the main sliders honest.
+          if (!syncingMainSliders && !refreshingAnimUi
+              && !key.startsWith("main")) {
+            syncingMainSliders = true;
+            try {
+              setTuningSeek("mainSpringFeel", springFeelValue());
+              setTuningSeek("mainThreshold", swipeThresholdPercent);
+              setTuningSeek("mainTransitionMs", transitionDurationMs);
+              setTuningSeek("mainParallax", parallaxPercent);
+              setTuningSeek("mainWind", particleWindPercent);
+              setTuningSeek("mainListStrength", listScrollStrength);
+            } finally {
+              syncingMainSliders = false;
+            }
+          }
+        });
+    tuningSeeks.put(key, seek);
+    tuningValues.put(key, value);
+    seek.setTag(unit + "|" + min);
+  }
+
+  private void tuningSliderDesc(LinearLayout card, String key, String label,
+      String desc, int min, int max, int initial, String unit, TuningSetter setter) {
+    tuningSlider(card, key, label, min, max, initial, unit, setter);
+    TextView d = text(desc, UiKit.TEXT_LABEL, colorMuted, false);
+    d.setPadding(0, dp(1), 0, dp(4));
+    d.setLineSpacing(0, 1.3f);
+    card.addView(d);
+  }
+
+  /** Spring-feel slider position (0 soft .. 100 snappy); 50 = 1.5.1 default. */
+  private int springFeelValue() {
+    if (springStiffness <= 440) {
+      return Math.max(0, Math.min(50,
+          Math.round(50f * (springStiffness - 120) / 320f)));
+    }
+    return Math.max(50, Math.min(100,
+        50 + Math.round(50f * (springStiffness - 440) / 460f)));
+  }
+
+  private void applySpringFeel(int feel) {
+    if (feel <= 50) {
+      springStiffness = 120 + Math.round(320f * feel / 50f);
+      springDampingPercent = 120 - Math.round(35f * feel / 50f);
+    } else {
+      springStiffness = 440 + Math.round(460f * (feel - 50) / 50f);
+      springDampingPercent = 85 - Math.round(40f * (feel - 50) / 50f);
+    }
+  }
+
+  /** 1.5.2 main card: only the seven adjustments that matter most. */
+  private LinearLayout buildMainTuningCard() {
+    LinearLayout card = card();
+    card.addView(text("主要調整", 13, theme.section, false));
+    animSpeedValue = new TextView(this);
+    animSpeedSeek = addSlider(card, "整體速度",
+        EffectSettings.MIN_ANIM_SPEED, EffectSettings.MAX_ANIM_SPEED, animSpeedPercent,
+        animSpeedValue, value -> animSpeedPercent = value);
+    TextView speedDesc = text("所有動畫一起變快或變慢，0% 是直接關閉動畫",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    speedDesc.setPadding(0, dp(1), 0, dp(4));
+    card.addView(speedDesc);
+    tuningSliderDesc(card, "mainSpringFeel", "彈簧手感",
+        "左邊柔軟慢慢停，右邊俐落帶一點彈跳；中間是現在的手感",
+        0, 100, springFeelValue(), "",
+        v -> { if (!syncingMainSliders && !refreshingAnimUi) {
+          applySpringFeel(v); syncAdvancedSliders(); } });
+    tuningSliderDesc(card, "mainThreshold", "右滑返回門檻",
+        "聊天室往右拖多遠才返回，數字越小越容易返回",
+        10, 70, swipeThresholdPercent, "%",
+        v -> { swipeThresholdPercent = v; syncAdvancedSliders(); });
+    tuningSliderDesc(card, "mainTransitionMs", "轉場時長",
+        "換畫面動畫跑多久，短一點俐落、長一點優雅",
+        120, 900, transitionDurationMs, "ms",
+        v -> { transitionDurationMs = v; syncAdvancedSliders(); });
+    tuningSliderDesc(card, "mainParallax", "視差",
+        "iOS 滑入時舊畫面跟著退多遠，越大層次感越強",
+        0, 60, parallaxPercent, "%",
+        v -> { parallaxPercent = v; syncAdvancedSliders(); });
+    tuningSliderDesc(card, "mainWind", "飄落風向",
+        "櫻花往左吹還是往右吹，0 是直直落下",
+        -100, 100, particleWindPercent, "%",
+        v -> { particleWindPercent = v; syncAdvancedSliders(); });
+    card.addView(sectionLabel("列表滾動"));
+    listScrollSegmented = new UiKit.Segmented(
+        this, theme, EffectSettings.LIST_SCROLL_NAMES, UiKit.TEXT_BODY);
+    listScrollSegmented.setSelected(
+        indexOfValue(EffectSettings.LIST_SCROLL_VALUES, listScrollEffect), false);
+    listScrollSegmented.setListener(index -> {
+      listScrollEffect = EffectSettings.LIST_SCROLL_VALUES[index];
+      applySettings(true);
+    });
+    card.addView(listScrollSegmented);
+    TextView scrollDesc = text(
+        "上下滑列表時每一列的動畫，設定 App 立即看得到；"
+            + "LINE 聊天列表與聊天室上下滑也會盡力套用，順暢永遠優先。",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    scrollDesc.setPadding(0, dp(8), 0, dp(2));
+    scrollDesc.setLineSpacing(0, 1.3f);
+    card.addView(scrollDesc);
+    tuningSliderDesc(card, "mainListStrength", "滾動效果強度",
+        "效果明顯程度，太強會眼花，建議先從一半開始",
+        0, 100, listScrollStrength, "%",
+        v -> { listScrollStrength = v; syncAdvancedSliders(); });
+    scrollFrameGuardSwitch = new Switch(this);
+    card.addView(switchRow(scrollFrameGuardSwitch, "幀率保護",
+        "滑動掉幀時自動把效果變淡，先保順暢不卡頓", scrollFrameGuard,
+        checked -> { scrollFrameGuard = checked;
+          if (!refreshingAnimUi) applySettings(true); }));
+    return card;
+  }
+
+  /** Push main-slider values into the advanced duplicates without loops. */
+  private void syncAdvancedSliders() {
+    if (syncingMainSliders || refreshingAnimUi) return;
+    syncingMainSliders = true;
+    try {
+      setTuningSeek("stiffness", springStiffness);
+      setTuningSeek("damping", springDampingPercent);
+      setTuningSeek("threshold", swipeThresholdPercent);
+      setTuningSeek("transitionMs", transitionDurationMs);
+      setTuningSeek("parallax", parallaxPercent);
+      setTuningSeek("wind", particleWindPercent);
+      setTuningSeek("listStrength", listScrollStrength);
+    } finally {
+      syncingMainSliders = false;
+    }
+  }
+
+  private void setTuningSeek(String key, int value) {
+    SeekBar seek = tuningSeeks.get(key);
+    if (seek == null || seek.getTag() == null) return;
+    String[] tag = String.valueOf(seek.getTag()).split("\\|");
+    seek.setProgress(value - Integer.parseInt(tag[1]));
+  }
+
+  private void refreshTuningUi() {
+    boolean wasRefreshing = refreshingAnimUi;
+    refreshingAnimUi = true;
+    try {
+    java.util.Map<String, Integer> values = new java.util.HashMap<>();
+    values.put("stiffness", springStiffness);
+    values.put("damping", springDampingPercent);
+    values.put("transitionMs", transitionDurationMs);
+    values.put("parallax", parallaxPercent);
+    values.put("depth", transitionDepthPercent);
+    values.put("rubber", rubberBandPercent);
+    values.put("threshold", swipeThresholdPercent);
+    values.put("fling", swipeFlingDp);
+    values.put("projection", swipeProjectionMs);
+    values.put("shadow", edgeShadowPercent);
+    values.put("stagger", staggerMs);
+    values.put("press", pressDepthPercent);
+    values.put("switchPop", switchPopPercent);
+    values.put("segment", segmentElasticPercent);
+    values.put("indicator", indicatorRubberPercent);
+    values.put("listStrength", listScrollStrength);
+    values.put("shimmerSpeed", shimmerSpeedPercent);
+    values.put("bannerHold", bannerHoldMs);
+    values.put("hero", heroMorphPercent);
+    values.put("messageBounce", messageBouncePercent);
+    values.put("navBounce", navBouncePercent);
+    values.put("folderSlide", folderSlideDp);
+    values.put("folderFade", folderFadePercent);
+    values.put("sway", particleSwayPercent);
+    values.put("spin", particleSpinPercent);
+    values.put("wind", particleWindPercent);
+    values.put("mainSpringFeel", springFeelValue());
+    values.put("mainThreshold", swipeThresholdPercent);
+    values.put("mainTransitionMs", transitionDurationMs);
+    values.put("mainParallax", parallaxPercent);
+    values.put("mainWind", particleWindPercent);
+    values.put("mainListStrength", listScrollStrength);
+    values.put("scrollSmooth", scrollSmoothPercent);
+    values.put("scrollFriction", scrollFrictionPercent);
+    values.put("scrollOverscroll", scrollOverscrollPercent);
+    values.put("clickZoomStart", clickZoomStartPercent);
+    values.put("clickZoomDim", clickZoomDimPercent);
+    for (java.util.Map.Entry<String, Integer> e : values.entrySet()) {
+      SeekBar seek = tuningSeeks.get(e.getKey());
+      TextView value = tuningValues.get(e.getKey());
+      if (seek == null || value == null) continue;
+      String[] tag = String.valueOf(seek.getTag()).split("\\|");
+      int min = Integer.parseInt(tag[1]);
+      seek.setProgress(e.getValue() - min);
+      value.setText(e.getValue() + tag[0]);
+    }
+    if (listScrollSegmented != null) {
+      listScrollSegmented.setSelected(
+          indexOfValue(EffectSettings.LIST_SCROLL_VALUES, listScrollEffect), false);
+    }
+    if (bannerSegmented != null) {
+      bannerSegmented.setSelected(
+          indexOfValue(EffectSettings.BANNER_VALUES, bannerStyle), false);
+    }
+    if (loadingSegmented != null) {
+      loadingSegmented.setSelected(
+          indexOfValue(EffectSettings.LOADING_VALUES, loadingStyle), false);
+    }
+    if (scrollFrameGuardSwitch != null) {
+      scrollFrameGuardSwitch.setChecked(scrollFrameGuard);
+    }
+    if (shimmerSwitch != null) shimmerSwitch.setChecked(shimmerEnabled);
+    if (heroMorphSwitch != null) heroMorphSwitch.setChecked(heroMorphEnabled);
+    refreshPreviewExtras();
+    } finally {
+      refreshingAnimUi = wasRefreshing;
+    }
+  }
+
+  private LinearLayout buildSpringCard() {
+    LinearLayout card = card();
+    card.addView(text("彈簧手感", 13, theme.section, false));
+    TextView note = text("套用到 LINE 右滑返回、縮放轉場、訊息與導航彈跳，"
+        + "以及設定 App 的頁面、開關與分段控制。剛性越大越快，阻尼越小越彈。",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    note.setPadding(0, dp(3), 0, 0);
+    note.setLineSpacing(0, 1.35f);
+    card.addView(note);
+    tuningSlider(card, "stiffness", "彈簧剛性", 80, 900, springStiffness, "",
+        v -> springStiffness = v);
+    tuningSlider(card, "damping", "彈簧阻尼", 30, 150, springDampingPercent, "%",
+        v -> springDampingPercent = v);
+    tuningSlider(card, "stagger", "列表依序進場間隔", 0, 120, staggerMs, "ms",
+        v -> staggerMs = v);
+    return card;
+  }
+
+  private LinearLayout buildTransitionTuningCard() {
+    LinearLayout card = card();
+    card.addView(text("轉場微調", 13, theme.section, false));
+    tuningSlider(card, "transitionMs", "轉場時長", 120, 900, transitionDurationMs, "ms",
+        v -> transitionDurationMs = v);
+    tuningSlider(card, "parallax", "視差比例（iOS 滑入）", 0, 60, parallaxPercent, "%",
+        v -> parallaxPercent = v);
+    tuningSlider(card, "depth", "轉場深度（立方體／翻頁／門開／堆疊）",
+        0, 100, transitionDepthPercent, "%", v -> transitionDepthPercent = v);
+    heroMorphSwitch = new Switch(this);
+    card.addView(switchRow(heroMorphSwitch, "Hero 形變轉場",
+        "縮放轉場與設定頁切換從較小尺寸形變放大（shared element 概念）",
+        heroMorphEnabled,
+        checked -> { heroMorphEnabled = checked; if (!refreshingAnimUi) applySettings(true); }));
+    tuningSlider(card, "hero", "Hero 形變強度", 0, 100, heroMorphPercent, "%",
+        v -> heroMorphPercent = v);
+    card.addView(sectionLabel("點擊縮放"));
+    tuningSliderDesc(card, "clickZoomStart", "起始縮放",
+        "新畫面從點的位置以多小開始放大，越小展開感越強",
+        10, 90, clickZoomStartPercent, "%", v -> clickZoomStartPercent = v);
+    tuningSliderDesc(card, "clickZoomDim", "背景暗化",
+        "展開時舊畫面變暗多少，營造背景退後的感覺（模糊需系統支援，這裡用暗化＋放大代替）",
+        0, 80, clickZoomDimPercent, "%", v -> clickZoomDimPercent = v);
+    return card;
+  }
+
+  private LinearLayout buildSwipeTuningCard() {
+    LinearLayout card = card();
+    card.addView(text("右滑返回微調", 13, theme.section, false));
+    tuningSlider(card, "rubber", "橡皮筋阻力", 0, 100, rubberBandPercent, "%",
+        v -> rubberBandPercent = v);
+    tuningSlider(card, "threshold", "完成門檻（畫面寬度）", 10, 70,
+        swipeThresholdPercent, "%", v -> swipeThresholdPercent = v);
+    tuningSlider(card, "fling", "甩動完成速度", 200, 1600, swipeFlingDp, "dp/s",
+        v -> swipeFlingDp = v);
+    tuningSlider(card, "projection", "速度投影時間", 0, 600, swipeProjectionMs, "ms",
+        v -> swipeProjectionMs = v);
+    tuningSlider(card, "shadow", "邊緣陰影濃度", 0, 100, edgeShadowPercent, "%",
+        v -> edgeShadowPercent = v);
+    return card;
+  }
+
+  private LinearLayout buildMicroTuningCard() {
+    LinearLayout card = card();
+    card.addView(text("微互動", 13, theme.section, false));
+    tuningSlider(card, "press", "按壓縮放深度", 0, 100, pressDepthPercent, "%",
+        v -> pressDepthPercent = v);
+    tuningSlider(card, "switchPop", "開關彈跳強度", 0, 100, switchPopPercent, "%",
+        v -> switchPopPercent = v);
+    tuningSlider(card, "segment", "分段控制彈性", 0, 100, segmentElasticPercent, "%",
+        v -> segmentElasticPercent = v);
+    tuningSlider(card, "indicator", "頁籤指示器橡皮筋", 0, 100,
+        indicatorRubberPercent, "%", v -> indicatorRubberPercent = v);
+    tuningSlider(card, "messageBounce", "訊息彈跳強度", 0, 100,
+        messageBouncePercent, "%", v -> messageBouncePercent = v);
+    tuningSlider(card, "navBounce", "底部導航彈跳強度", 0, 100,
+        navBouncePercent, "%", v -> navBouncePercent = v);
+    tuningSlider(card, "folderSlide", "分類切換滑動距離", 0, 48, folderSlideDp, "dp",
+        v -> folderSlideDp = v);
+    tuningSlider(card, "folderFade", "分類切換淡出", 0, 60, folderFadePercent, "%",
+        v -> folderFadePercent = v);
+    return card;
+  }
+
+  private LinearLayout buildListTuningCard() {
+    LinearLayout card = card();
+    card.addView(text("列表滾動物理", 13, theme.section, false));
+    TextView note = text("效果樣式與強度在主要調整區；這裡調滑動本身的手感。"
+        + "設定 App 所有列表立即套用，LINE 聊天列表與聊天室上下滑盡力套用"
+        + "（原生列表逐列、Compose 畫面整體微動），幀率保護開著時掉幀自動降級。",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    note.setPadding(0, dp(3), 0, dp(4));
+    note.setLineSpacing(0, 1.35f);
+    card.addView(note);
+    tuningSliderDesc(card, "scrollSmooth", "跟隨平滑",
+        "效果跟著手指的柔順程度，越高越絲滑但越慢半拍",
+        0, 95, scrollSmoothPercent, "%", v -> scrollSmoothPercent = v);
+    tuningSliderDesc(card, "scrollFriction", "慣性滑行",
+        "放手後滑多遠，100 是原本手感，越高滑越遠",
+        30, 250, scrollFrictionPercent, "%", v -> scrollFrictionPercent = v);
+    tuningSliderDesc(card, "scrollOverscroll", "邊緣回彈",
+        "滑到底再拉的橡皮筋強度，0 是完全不回彈",
+        0, 100, scrollOverscrollPercent, "%", v -> scrollOverscrollPercent = v);
+    tuningSlider(card, "listStrength", "列表捲動強度", 0, 100, listScrollStrength, "%",
+        v -> listScrollStrength = v);
+    shimmerSwitch = new Switch(this);
+    card.addView(switchRow(shimmerSwitch, "骨架屏 shimmer",
+        "在上方預覽顯示骨架掃光（設定 App）", shimmerEnabled,
+        checked -> {
+          shimmerEnabled = checked;
+          refreshPreviewExtras();
+          if (!refreshingAnimUi) applySettings(true);
+        }));
+    tuningSlider(card, "shimmerSpeed", "骨架掃光速度", 30, 300, shimmerSpeedPercent, "%",
+        v -> { shimmerSpeedPercent = v; refreshPreviewExtras(); });
+    card.addView(sectionLabel("頂部橫幅樣式（設定 App）"));
+    bannerSegmented = new UiKit.Segmented(
+        this, theme, EffectSettings.BANNER_NAMES, UiKit.TEXT_BODY);
+    bannerSegmented.setSelected(
+        indexOfValue(EffectSettings.BANNER_VALUES, bannerStyle), false);
+    bannerSegmented.setListener(index -> {
+      bannerStyle = EffectSettings.BANNER_VALUES[index];
+      applySettings(true);
+    });
+    card.addView(bannerSegmented);
+    tuningSlider(card, "bannerHold", "橫幅停留時間", 800, 4000, bannerHoldMs, "ms",
+        v -> bannerHoldMs = v);
+    card.addView(sectionLabel("載入動畫樣式（設定 App 預覽）"));
+    loadingSegmented = new UiKit.Segmented(
+        this, theme, EffectSettings.LOADING_NAMES, UiKit.TEXT_BODY);
+    loadingSegmented.setSelected(
+        indexOfValue(EffectSettings.LOADING_VALUES, loadingStyle), false);
+    loadingSegmented.setListener(index -> {
+      loadingStyle = EffectSettings.LOADING_VALUES[index];
+      refreshPreviewExtras();
+      applySettings(true);
+    });
+    card.addView(loadingSegmented);
+    return card;
+  }
+
+  private LinearLayout buildParticleTuningCard() {
+    LinearLayout card = card();
+    card.addView(text("飄落粒子", 13, theme.section, false));
+    tuningSlider(card, "sway", "左右搖擺", 0, 200, particleSwayPercent, "%",
+        v -> particleSwayPercent = v);
+    tuningSlider(card, "spin", "旋轉速度", 0, 200, particleSpinPercent, "%",
+        v -> particleSpinPercent = v);
+    tuningSlider(card, "wind", "風向（負左、正右）", -100, 100, particleWindPercent, "%",
+        v -> particleWindPercent = v);
+    return card;
   }
 
   private View buildAnimationPreview() {
@@ -2712,11 +4208,36 @@ public final class MainActivity extends Activity {
     labelParams.setMargins(0, dp(10), dp(14), 0);
     animPreviewFrame.addView(label, labelParams);
 
+    // Skeleton shimmer bar (TABAnimated/SkeletonView concept, settings only).
+    shimmerBar = new View(this);
+    shimmerBar.setBackground(UiKit.rounded(
+        Color.argb(70, 255, 255, 255), dp(8), 0, 0));
+    FrameLayout.LayoutParams shimmerParams = new FrameLayout.LayoutParams(dp(150), dp(16));
+    shimmerParams.gravity = Gravity.TOP | Gravity.START;
+    shimmerParams.setMargins(dp(16), dp(16), 0, 0);
+    animPreviewFrame.addView(shimmerBar, shimmerParams);
+    // Loading indicator preview (NVActivityIndicatorView concept, settings only).
+    loadingPreview = new LoadingPreviewView(this);
+    FrameLayout.LayoutParams loadingParams =
+        new FrameLayout.LayoutParams(dp(54), dp(24));
+    loadingParams.gravity = Gravity.BOTTOM | Gravity.START;
+    loadingParams.setMargins(dp(16), 0, 0, dp(14));
+    animPreviewFrame.addView(loadingPreview, loadingParams);
+    refreshPreviewExtras();
+
     animPreviewFrame.setOnClickListener(view -> playAnimationPreview());
     UiKit.pressable(animPreviewFrame, 0.99f);
     animPreviewFrame.setLayoutParams(new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, dp(190)));
     return animPreviewFrame;
+  }
+
+  private void refreshTransitionChecks() {
+    String current = EffectSettings.normalizeTransition(transitionStyle);
+    for (int i = 0; i < transitionChecks.size() && i < TRANSITION_VALUES.length; i++) {
+      transitionChecks.get(i).setText(
+          TRANSITION_VALUES[i].equals(current) ? "✓" : "");
+    }
   }
 
   /** Plays the chosen transition + message bounce on the preview card, iOS curve included. */
@@ -2725,49 +4246,183 @@ public final class MainActivity extends Activity {
     int width = animPreviewFrame.getWidth();
     if (width <= 0) return;
     long duration = animSpeedPercent <= 0 ? 0
-        : Math.max(80, Math.min(800, Math.round(350 * 100.0 / animSpeedPercent)));
+        : Math.max(80, Math.min(1200,
+            Math.round(transitionDurationMs * 100.0 / animSpeedPercent)));
     android.view.animation.PathInterpolator ios =
         new android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f);
     animPreviewCard.animate().cancel();
     animPreviewCard.setTranslationX(0f);
+    animPreviewCard.setTranslationY(0f);
     animPreviewCard.setScaleX(1f);
     animPreviewCard.setScaleY(1f);
     animPreviewCard.setAlpha(1f);
+    animPreviewCard.setRotationY(0f);
+    String style = EffectSettings.normalizeTransition(transitionStyle);
     if (duration == 0
-        || EffectSettings.TRANSITION_NONE.equals(transitionStyle)
-        || EffectSettings.TRANSITION_DEFAULT.equals(transitionStyle)) {
-      // Instant / stock: just flash the bubble so the tap still gives feedback.
+        || EffectSettings.TRANSITION_NONE.equals(style)
+        || EffectSettings.TRANSITION_DEFAULT.equals(style)) {
       playBubblePreview(duration);
       return;
     }
-    if (EffectSettings.TRANSITION_IOS_PUSH.equals(transitionStyle)) {
-      animPreviewCard.setTranslationX(width);
-      animPreviewCard.animate().translationX(0f).setDuration(duration)
-          .setInterpolator(ios)
-          .withEndAction(() -> playBubblePreview(duration))
-          .start();
-    } else {
-      animPreviewCard.setScaleX(0.92f);
-      animPreviewCard.setScaleY(0.92f);
-      animPreviewCard.setAlpha(0f);
-      animPreviewCard.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(duration)
-          .setInterpolator(new android.view.animation.OvershootInterpolator(0.9f))
-          .withEndAction(() -> playBubblePreview(duration))
-          .start();
+    int height = animPreviewFrame.getHeight();
+    animPreviewCard.setCameraDistance(Math.max(width, height) * 4f);
+    switch (style) {
+      case EffectSettings.TRANSITION_IOS_PUSH:
+        animPreviewCard.setTranslationX(width);
+        break;
+      case EffectSettings.TRANSITION_FADE:
+        animPreviewCard.setAlpha(0f);
+        break;
+      case EffectSettings.TRANSITION_SCALE_FADE:
+        float hs = heroMorphEnabled ? 1f - 0.30f * (heroMorphPercent / 100f) : 0.92f;
+        animPreviewCard.setScaleX(hs); animPreviewCard.setScaleY(hs);
+        animPreviewCard.setAlpha(0f);
+        break;
+      case EffectSettings.TRANSITION_ZOOM:
+        float zs = heroMorphEnabled ? 1f - 0.55f * (heroMorphPercent / 100f) : 0.6f;
+        animPreviewCard.setScaleX(zs); animPreviewCard.setScaleY(zs);
+        break;
+      case EffectSettings.TRANSITION_CUBE:
+        animPreviewCard.setPivotX(0f);
+        animPreviewCard.setPivotY(animPreviewCard.getHeight() / 2f);
+        animPreviewCard.setRotationY(70f * (transitionDepthPercent / 50f));
+        animPreviewCard.setTranslationX(width * 0.55f);
+        break;
+      case EffectSettings.TRANSITION_FLIP:
+        animPreviewCard.setPivotX(animPreviewCard.getWidth() / 2f);
+        animPreviewCard.setPivotY(animPreviewCard.getHeight() / 2f);
+        animPreviewCard.setRotationY(90f * (transitionDepthPercent / 50f));
+        animPreviewCard.setAlpha(0f);
+        break;
+      case EffectSettings.TRANSITION_DOOR:
+        animPreviewCard.setPivotX(0f);
+        animPreviewCard.setPivotY(animPreviewCard.getHeight() / 2f);
+        animPreviewCard.setRotationY(-70f * (transitionDepthPercent / 50f));
+        break;
+      case EffectSettings.TRANSITION_STACK:
+        animPreviewCard.setTranslationY(height * 0.12f);
+        animPreviewCard.setScaleX(0.95f); animPreviewCard.setScaleY(0.95f);
+        animPreviewCard.setAlpha(0f);
+        break;
+      case EffectSettings.TRANSITION_BOTTOM:
+        animPreviewCard.setTranslationY(height);
+        break;
+      case EffectSettings.TRANSITION_CLICK_ZOOM: {
+        // Expand from the tap point inside the preview frame.
+        animPreviewCard.setPivotX(animPreviewFrame.getWidth() * tapOriginX
+            - animPreviewCard.getLeft());
+        animPreviewCard.setPivotY(animPreviewFrame.getHeight() * tapOriginY
+            - animPreviewCard.getTop());
+        float cs = clickZoomStartPercent / 100f;
+        animPreviewCard.setScaleX(cs); animPreviewCard.setScaleY(cs);
+        animPreviewCard.setAlpha(0f);
+        break;
+      }
+      default:
+        break;
     }
+    animPreviewCard.animate()
+        .translationX(0f).translationY(0f)
+        .scaleX(1f).scaleY(1f).alpha(1f).rotationY(0f)
+        .setDuration(duration)
+        .setInterpolator(ios)
+        .withEndAction(() -> playBubblePreview(duration))
+        .start();
   }
 
   private void playBubblePreview(long duration) {
     if (animPreviewBubble == null) return;
     if (!EffectSettings.MESSAGE_IOS_BOUNCE.equals(messageAnim) || duration == 0) return;
     animPreviewBubble.animate().cancel();
-    animPreviewBubble.setScaleX(0.6f);
-    animPreviewBubble.setScaleY(0.6f);
+    float bs = 1f - 0.8f * (messageBouncePercent / 100f);
+    animPreviewBubble.setScaleX(bs);
+    animPreviewBubble.setScaleY(bs);
     animPreviewBubble.setAlpha(0f);
     animPreviewBubble.animate().scaleX(1f).scaleY(1f).alpha(1f)
         .setDuration(Math.max(120, duration))
-        .setInterpolator(new android.view.animation.OvershootInterpolator(1.6f))
+        .setInterpolator(Motion.bouncy())
         .start();
+  }
+
+  private void refreshPreviewExtras() {
+    if (shimmerBar != null) {
+      shimmerBar.setVisibility(shimmerEnabled ? View.VISIBLE : View.GONE);
+      if (shimmerAnimator != null) shimmerAnimator.cancel();
+      if (shimmerEnabled) {
+        shimmerAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        shimmerAnimator.setDuration(
+            Math.max(300, Math.round(1400 * 100.0 / shimmerSpeedPercent)));
+        shimmerAnimator.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        shimmerAnimator.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+        shimmerAnimator.addUpdateListener(anim -> {
+          float f = (Float) anim.getAnimatedValue();
+          shimmerBar.setAlpha(0.25f + 0.75f * f);
+          shimmerBar.setTranslationX(dp(90) * f);
+        });
+        shimmerAnimator.start();
+      }
+    }
+    if (loadingPreview instanceof LoadingPreviewView) {
+      ((LoadingPreviewView) loadingPreview).setStyle(loadingStyle);
+    }
+  }
+
+  /** NVActivityIndicatorView-style loading preview: dots / ring / bars. */
+  private final class LoadingPreviewView extends View {
+    private String style = EffectSettings.LOADING_DOTS;
+    private final android.graphics.Paint paint =
+        new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private float phase;
+
+    LoadingPreviewView(android.content.Context context) {
+      super(context);
+      paint.setColor(Color.WHITE);
+      paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+      loadingAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+      loadingAnimator.setDuration(900);
+      loadingAnimator.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+      loadingAnimator.addUpdateListener(anim -> {
+        phase = (Float) anim.getAnimatedValue();
+        if (getVisibility() == View.VISIBLE) invalidate();
+      });
+      loadingAnimator.start();
+    }
+
+    void setStyle(String newStyle) {
+      style = newStyle == null ? EffectSettings.LOADING_NONE : newStyle;
+      setVisibility(EffectSettings.LOADING_NONE.equals(style) ? View.GONE : View.VISIBLE);
+      invalidate();
+    }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+      super.onDraw(canvas);
+      float w = getWidth(), h = getHeight();
+      if (EffectSettings.LOADING_RING.equals(style)) {
+        paint.setStyle(android.graphics.Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(3));
+        float r = Math.min(w, h) / 2f - dp(3);
+        canvas.drawArc(w / 2f - r, h / 2f - r, w / 2f + r, h / 2f + r,
+            phase * 360f, 270f, false, paint);
+        paint.setStyle(android.graphics.Paint.Style.FILL);
+        return;
+      }
+      if (EffectSettings.LOADING_BARS.equals(style)) {
+        paint.setStrokeWidth(dp(4));
+        for (int i = 0; i < 5; i++) {
+          float x = dp(6) + i * dp(10);
+          float amp = (float) Math.abs(Math.sin((phase + i * 0.15f) * Math.PI));
+          float half = dp(3) + amp * (h / 2f - dp(4));
+          canvas.drawLine(x, h / 2f - half, x, h / 2f + half, paint);
+        }
+        return;
+      }
+      for (int i = 0; i < 3; i++) {
+        float bounce = (float) Math.max(0,
+            Math.sin((phase * 2f - i * 0.25f) * Math.PI));
+        canvas.drawCircle(dp(10) + i * dp(17), h - dp(7) - bounce * dp(10),
+            dp(4), paint);
+      }
+    }
   }
 
   private void applyAnimationPreset(int speed, String transition, String message,
@@ -2791,9 +4446,7 @@ public final class MainActivity extends Activity {
       if (folderSwitchSwitch != null) folderSwitchSwitch.setChecked(folderSwitch);
       if (bottomNavSwitch != null) bottomNavSwitch.setChecked(bottomNav);
       if (swipeBackSwitch != null) swipeBackSwitch.setChecked(swipeBackValue);
-      if (transitionSegmented != null) {
-        transitionSegmented.setSelected(indexOfValue(TRANSITION_VALUES, transition), true);
-      }
+      refreshTransitionChecks();
       if (messageSegmented != null) {
         messageSegmented.setSelected(indexOfValue(MESSAGE_VALUES, message), true);
       }
@@ -2810,11 +4463,11 @@ public final class MainActivity extends Activity {
 
   private View buildAppearanceDetailPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(detailHeader("外觀", "Material You 取色與 Liquid Glass 玻璃介面。"));
+    root.addView(detailHeader("外觀", "AMOLED 純黑、Material You 取色、懸浮底欄與 accent 顏色。"));
 
     LinearLayout hero = card();
     ((LinearLayout.LayoutParams) hero.getLayoutParams()).topMargin = 0;
-    hero.addView(text("目前配色", UiKit.TEXT_HEADLINE, colorTitle, true));
+    hero.addView(text("目前配色", 13, theme.section, false));
     TextView heroSub = text(materialYou
             ? "Material You：依系統桌布動態取色。"
             : "櫻花粉主題：固定粉色系，深色／淺色跟隨系統。",
@@ -2855,7 +4508,7 @@ public final class MainActivity extends Activity {
     Switch materialYouSwitch = new Switch(this);
     toggleCard.addView(switchRow(materialYouSwitch,
         "Material You 取色",
-        "開啟後依系統桌布動態取色（Android 12+），設定 App、翻譯對話框與編輯分類對話框同步換色；"
+        "開啟後依系統桌布動態取色（Android 12+），設定 App 與編輯分類對話框同步換色；"
             + "關閉為櫻花粉主題",
         materialYou,
         checked -> {
@@ -2866,14 +4519,114 @@ public final class MainActivity extends Activity {
           getIntent().removeExtra("page");
           recreate();
         }));
+    toggleCard.addView(divider(0));
+    Switch amoledSwitch = new Switch(this);
+    toggleCard.addView(switchRow(amoledSwitch,
+        "AMOLED 純黑背景",
+        "背景與卡片改為純黑（#000000），省電且配流星／星空效果最好；"
+            + "設定 App 與 LINE 內對話框同步，開啟時強制深色",
+        amoled,
+        checked -> {
+          amoled = checked;
+          applySettings(true);
+          getIntent().putExtra("tab", TAB_MORE);
+          getIntent().putExtra("detail", DETAIL_APPEARANCE);
+          getIntent().removeExtra("page");
+          recreate();
+        }));
+    toggleCard.addView(divider(0));
+    Switch floatingSwitch = new Switch(this);
+    toggleCard.addView(switchRow(floatingSwitch,
+        "懸浮分頁底欄",
+        "在主畫面使用懸浮 Liquid Glass 分頁底欄；關閉為 Knot 式分類清單",
+        floatingGlass,
+        checked -> {
+          floatingGlass = checked;
+          getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)
+              .edit().putBoolean("floating_glass", checked).apply();
+          getIntent().putExtra("tab", TAB_MORE);
+          getIntent().putExtra("detail", DETAIL_APPEARANCE);
+          getIntent().removeExtra("page");
+          recreate();
+        }));
     root.addView(toggleCard);
+
+    LinearLayout accentCard = card();
+    accentCard.addView(text("Accent 顏色", 13, theme.section, false));
+    TextView accentSub = text(
+        "選一個 accent，設定 App 與 LINE 內對話框同步換色；"
+            + "Material You 開啟時保留桌布中性色，只換 accent。",
+        UiKit.TEXT_LABEL, colorMuted, false);
+    accentSub.setPadding(0, dp(3), 0, dp(14));
+    accentSub.setLineSpacing(0, 1.35f);
+    accentCard.addView(accentSub);
+    LinearLayout accentRow = new LinearLayout(this);
+    accentRow.setOrientation(LinearLayout.HORIZONTAL);
+    int[][] presets = {
+        {0, Color.rgb(232, 98, 143)}, {ACCENT_GOLD, ACCENT_GOLD},
+        {ACCENT_BLUE, ACCENT_BLUE}, {ACCENT_GREEN, ACCENT_GREEN}};
+    String[] presetNames = {"櫻花粉", "月光金", "夜空藍", "新芽綠"};
+    for (int i = 0; i < presets.length; i++) {
+      final int value = presets[i][0];
+      LinearLayout item = new LinearLayout(this);
+      item.setOrientation(LinearLayout.VERTICAL);
+      item.setGravity(Gravity.CENTER_HORIZONTAL);
+      item.setClickable(true);
+      item.setContentDescription(presetNames[i]);
+      View dot = new View(this);
+      GradientDrawable dotBg = new GradientDrawable();
+      dotBg.setShape(GradientDrawable.OVAL);
+      dotBg.setColor(presets[i][1]);
+      dotBg.setStroke(Math.max(1, dp(accentColor == value ? 3 : 1)),
+          accentColor == value ? colorTitle : theme.cardStroke);
+      dot.setBackground(dotBg);
+      dot.setElevation(dp(2));
+      item.addView(dot, new LinearLayout.LayoutParams(dp(48), dp(48)));
+      TextView name = text(presetNames[i], UiKit.TEXT_CAPTION,
+          accentColor == value ? colorTitle : colorMuted, accentColor == value);
+      name.setGravity(Gravity.CENTER);
+      name.setPadding(0, dp(6), 0, 0);
+      item.addView(name);
+      item.setOnClickListener(view -> applyAccent(value, TAB_MORE, DETAIL_APPEARANCE));
+      UiKit.pressable(item, 0.92f);
+      accentRow.addView(item, new LinearLayout.LayoutParams(0,
+          LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    }
+    LinearLayout customItem = new LinearLayout(this);
+    customItem.setOrientation(LinearLayout.VERTICAL);
+    customItem.setGravity(Gravity.CENTER_HORIZONTAL);
+    customItem.setClickable(true);
+    customItem.setContentDescription("自訂 accent 顏色");
+    View customDot = new View(this);
+    GradientDrawable customBg = new GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        new int[] {Color.rgb(232, 98, 143), ACCENT_GOLD, ACCENT_GREEN, ACCENT_BLUE});
+    customBg.setShape(GradientDrawable.OVAL);
+    boolean customSelected = accentColor != 0 && accentColor != ACCENT_GOLD
+        && accentColor != ACCENT_BLUE && accentColor != ACCENT_GREEN;
+    customBg.setStroke(Math.max(1, dp(customSelected ? 3 : 1)),
+        customSelected ? colorTitle : theme.cardStroke);
+    customDot.setBackground(customBg);
+    customDot.setElevation(dp(2));
+    customItem.addView(customDot, new LinearLayout.LayoutParams(dp(48), dp(48)));
+    TextView customName = text("自訂", UiKit.TEXT_CAPTION,
+        customSelected ? colorTitle : colorMuted, customSelected);
+    customName.setGravity(Gravity.CENTER);
+    customName.setPadding(0, dp(6), 0, 0);
+    customItem.addView(customName);
+    customItem.setOnClickListener(view -> showAccentPicker());
+    UiKit.pressable(customItem, 0.92f);
+    accentRow.addView(customItem, new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    accentCard.addView(accentRow);
+    root.addView(accentCard);
 
     LinearLayout noteCard = quietGroup();
     ((LinearLayout.LayoutParams) noteCard.getLayoutParams()).topMargin = dp(18);
     TextView note = text(
-        "介面採 Liquid Glass 玻璃風：底部膠囊導航與控制層是半透明玻璃，"
-            + "內容卡片維持不透明，捲動時內容會從玻璃底下透出來。"
-            + "切換取色後 App 會即時重建套用，LINE 內對話框下次開啟時換色。",
+        "介面採 NPatch 式清爽分組：大標題、藍色分區標籤、淺灰分組卡與平面底欄；"
+            + "開啟懸浮分頁底欄後，導航改為 Liquid Glass 膠囊。切換取色後 App 會即時重建套用，"
+            + "LINE 內對話框下次開啟時換色。",
         UiKit.TEXT_LABEL, colorMuted, false);
     note.setPadding(dp(8), 0, dp(8), 0);
     note.setLineSpacing(0, 1.4f);
@@ -2884,9 +4637,291 @@ public final class MainActivity extends Activity {
 
   // ---- detail: 探測與診斷 -----------------------------------------------------------
 
+  /** 1.0.1 效能診斷 card: lag-episode report from the LINE process. */
+  private View buildPerfCard() {
+    LinearLayout card = card();
+    ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = 0;
+    card.addView(text("效能診斷", 13, theme.section, false));
+    TextView note = text(
+        "記錄幀時間、主執行緒阻塞與記憶體趨勢，找出 LINE 用久變卡的原因。"
+            + "只記數字與頁面類別名，不含聊天內容。卡頓發生後（或強制停止重開 LINE 後）"
+            + "回來這裡按「複製效能報告」貼給 Lunette。",
+        UiKit.TEXT_BODY, colorMuted, false);
+    note.setLineSpacing(0, 1.35f);
+    note.setPadding(0, dp(3), 0, dp(6));
+    card.addView(note);
+    Switch perfSwitch = new Switch(this);
+    card.addView(switchRow(perfSwitch, "啟用效能診斷",
+        "低開銷計數器，預設開啟；關閉後 LINE 內停止記錄",
+        perfDiagEnabled,
+        checked -> {
+          perfDiagEnabled = checked;
+          applySettings(true);
+        }));
+    perfStatusView = text("記憶體狀態：尚無報告（開啟 LINE 使用一段時間後按重新整理）",
+        UiKit.TEXT_BODY, colorText, true);
+    perfStatusView.setPadding(0, dp(10), 0, dp(2));
+    card.addView(perfStatusView);
+    Switch guardSwitch = new Switch(this);
+    card.addView(switchRow(guardSwitch, "效能守護",
+        "heap ≥85% 清快取＋分類掃描降頻（不暫停飄落）；≥92% 且 LINE 在背景 60 秒自動重啟"
+            + "（前景與通話中永不重啟，每日上限 4 次）；卡頓時只讓掃描降頻 30 秒",
+        perfGuardEnabled,
+        checked -> {
+          perfGuardEnabled = checked;
+          applySettings(true);
+        }));
+    Button restartLine = new Button(this);
+    restartLine.setText("一鍵重啟 LINE");
+    styleTonalButton(restartLine);
+    restartLine.setOnClickListener(view ->
+        new AlertDialog.Builder(this)
+            .setTitle("重啟 LINE？")
+            .setMessage("會結束 LINE 目前的 process 並重新開啟，效果等同強制停止後重開。"
+                + "聊天記錄不受影響；正在通話時不會執行。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("重啟", (dialog, which) -> {
+              Intent intent = new Intent(PerfGuard.ACTION_RESTART_LINE);
+              intent.setPackage(EffectSettings.LINE_PACKAGE);
+              sendBroadcast(intent);
+              Toast.makeText(this, "正在重啟 LINE…", Toast.LENGTH_SHORT).show();
+              // LINE kills its process ~700ms after the broadcast; launch
+              // after that so the intent lands on a fresh process. If LINE
+              // was not running, this simply opens it.
+              new android.os.Handler(android.os.Looper.getMainLooper())
+                  .postDelayed(this::openLine, 1100L);
+            })
+            .show());
+    card.addView(restartLine, spacedParams(dp(10)));
+    perfResultView = text("尚無效能報告。開啟 LINE 使用一段時間後回來看。",
+        12, colorText, false);
+    perfResultView.setTypeface(Typeface.MONOSPACE);
+    perfResultView.setTextIsSelectable(true);
+    perfResultView.setPadding(dp(14), dp(14), dp(14), dp(14));
+    perfResultView.setBackground(UiKit.rounded(theme.surfaceContainerLow, dp(16),
+        theme.cardStroke, Math.max(1, dp(1))));
+    card.addView(perfResultView, spacedParams(dp(12)));
+
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    Button refresh = new Button(this);
+    refresh.setText("重新整理");
+    styleTonalButton(refresh);
+    refresh.setOnClickListener(view -> {
+      Intent intent = new Intent(PerfDiag.ACTION_REQUEST_PERF);
+      intent.setPackage(EffectSettings.LINE_PACKAGE);
+      sendBroadcast(intent);
+      Toast.makeText(this, "已向 LINE 要求最新報告（LINE 需在執行中）",
+          Toast.LENGTH_SHORT).show();
+    });
+    LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    refreshParams.setMargins(0, 0, dp(4), 0);
+    row.addView(refresh, refreshParams);
+    Button copy = new Button(this);
+    copy.setText("複製效能報告");
+    stylePrimaryButton(copy);
+    copy.setOnClickListener(view -> {
+      String result = ProbeReceiver.perfText(this);
+      if (result == null) {
+        Toast.makeText(this, "尚無效能報告", Toast.LENGTH_SHORT).show();
+        return;
+      }
+      android.content.ClipboardManager clipboard =
+          (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("sakura-perf", result));
+      Toast.makeText(this, "效能報告已複製", Toast.LENGTH_SHORT).show();
+    });
+    LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    copyParams.setMargins(dp(4), 0, 0, 0);
+    row.addView(copy, copyParams);
+    card.addView(row, spacedParams(dp(12)));
+
+    LinearLayout row2 = new LinearLayout(this);
+    row2.setOrientation(LinearLayout.HORIZONTAL);
+    Button share = new Button(this);
+    share.setText("分享報告");
+    styleTonalButton(share);
+    share.setOnClickListener(view -> {
+      String result = ProbeReceiver.perfText(this);
+      if (result == null) {
+        Toast.makeText(this, "尚無效能報告", Toast.LENGTH_SHORT).show();
+        return;
+      }
+      Intent send = new Intent(Intent.ACTION_SEND);
+      send.setType("text/plain");
+      send.putExtra(Intent.EXTRA_SUBJECT, "Sakura 效能診斷報告");
+      send.putExtra(Intent.EXTRA_TEXT, result);
+      startActivity(Intent.createChooser(send, "分享效能報告"));
+    });
+    LinearLayout.LayoutParams shareParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    shareParams.setMargins(0, 0, dp(4), 0);
+    row2.addView(share, shareParams);
+    Button clear = new Button(this);
+    clear.setText("清除效能資料");
+    styleTonalButton(clear);
+    clear.setTextColor(theme.error);
+    clear.setOnClickListener(view -> {
+      Intent intent = new Intent(PerfDiag.ACTION_CLEAR_PERF);
+      intent.setPackage(EffectSettings.LINE_PACKAGE);
+      sendBroadcast(intent);
+      getSharedPreferences("sakura_probe_result", MODE_PRIVATE)
+          .edit().remove("perf").apply();
+      refreshPerfResult();
+      Toast.makeText(this, "效能資料已清除", Toast.LENGTH_SHORT).show();
+    });
+    LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    clearParams.setMargins(dp(4), 0, 0, 0);
+    row2.addView(clear, clearParams);
+    card.addView(row2, spacedParams(dp(10)));
+    refreshPerfResult();
+    return card;
+  }
+
+  private void refreshPerfResult() {
+    String result = ProbeReceiver.perfText(this);
+    if (perfResultView != null && result != null) perfResultView.setText(result);
+    if (perfStatusView != null) {
+      perfStatusView.setText("記憶體狀態：" + perfStatusSummary(result));
+    }
+  }
+
+  /** One-line heap/PSS summary parsed from the latest perf report. */
+  private static String perfStatusSummary(String report) {
+    if (report == null) return "尚無報告（開啟 LINE 使用一段時間後按重新整理）";
+    for (String line : report.split("\n")) {
+      if (line.startsWith("記憶體: ")) {
+        String summary = line.substring("記憶體: ".length());
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("heap (\\d+)/(\\d+)MB").matcher(summary);
+        if (m.find()) {
+          long used = Long.parseLong(m.group(1));
+          long max = Math.max(1, Long.parseLong(m.group(2)));
+          summary += "（heap " + (used * 100 / max) + "%，守護門檻 85%/92%）";
+        }
+        return summary;
+      }
+    }
+    return "尚無報告（開啟 LINE 使用一段時間後按重新整理）";
+  }
+
+
+  /** 1.0.3 whole-device performance report (settings app, local only). */
+  private View buildDeviceReportCard() {
+    LinearLayout card = card();
+    card.addView(text("手機效能報告", 13, theme.section, false));
+    TextView note = text(
+        "收集裝置、電池、記憶體、儲存、螢幕與熱狀態，產生一份可複製給 Lunette "
+            + "分析整支手機效能與電力的報告。只含裝置數字，不含聊天內容或帳號；"
+            + "App 前景時間需你授權「使用情形存取權」，且只在你複製/分享時才會送出。",
+        UiKit.TEXT_BODY, colorMuted, false);
+    note.setLineSpacing(0, 1.35f);
+    note.setPadding(0, dp(3), 0, dp(6));
+    card.addView(note);
+    Switch usageSwitch = new Switch(this);
+    card.addView(switchRow(usageSwitch, "包含 App 前景使用時間",
+        "授權後列出最近 24 小時與 7 天 Top App；關閉則報告不含 App 名稱",
+        deviceIncludeUsage,
+        checked -> {
+          deviceIncludeUsage = checked;
+          refreshDeviceReport();
+        }));
+    deviceResultView = text("產生中…", 12, colorText, false);
+    deviceResultView.setTypeface(Typeface.MONOSPACE);
+    deviceResultView.setTextIsSelectable(true);
+    deviceResultView.setPadding(dp(14), dp(14), dp(14), dp(14));
+    deviceResultView.setBackground(UiKit.rounded(theme.surfaceContainerLow, dp(16),
+        theme.cardStroke, Math.max(1, dp(1))));
+    card.addView(deviceResultView, spacedParams(dp(12)));
+
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    Button refresh = new Button(this);
+    refresh.setText("重新整理");
+    styleTonalButton(refresh);
+    refresh.setOnClickListener(view -> refreshDeviceReport());
+    LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    refreshParams.setMargins(0, 0, dp(4), 0);
+    row.addView(refresh, refreshParams);
+    Button copy = new Button(this);
+    copy.setText("複製手機報告");
+    stylePrimaryButton(copy);
+    copy.setOnClickListener(view -> {
+      String result = DeviceReport.build(this, deviceIncludeUsage);
+      android.content.ClipboardManager clipboard =
+          (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("sakura-device", result));
+      Toast.makeText(this, "手機效能報告已複製", Toast.LENGTH_SHORT).show();
+    });
+    LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    copyParams.setMargins(dp(4), 0, 0, 0);
+    row.addView(copy, copyParams);
+    card.addView(row, spacedParams(dp(12)));
+
+    LinearLayout row2 = new LinearLayout(this);
+    row2.setOrientation(LinearLayout.HORIZONTAL);
+    Button share = new Button(this);
+    share.setText("分享報告");
+    styleTonalButton(share);
+    share.setOnClickListener(view -> {
+      Intent send = new Intent(Intent.ACTION_SEND);
+      send.setType("text/plain");
+      send.putExtra(Intent.EXTRA_SUBJECT, "Sakura 手機效能報告");
+      send.putExtra(Intent.EXTRA_TEXT, DeviceReport.build(this, deviceIncludeUsage));
+      startActivity(Intent.createChooser(send, "分享手機效能報告"));
+    });
+    LinearLayout.LayoutParams shareParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    shareParams.setMargins(0, 0, dp(4), 0);
+    row2.addView(share, shareParams);
+    Button usage = new Button(this);
+    usage.setText(DeviceReport.hasUsageAccess(this) ? "App 用量已授權" : "授權 App 用量");
+    styleTonalButton(usage);
+    usage.setOnClickListener(view -> {
+      if (DeviceReport.hasUsageAccess(this)) {
+        Toast.makeText(this, "已授權，報告會包含 App 前景時間", Toast.LENGTH_SHORT).show();
+        refreshDeviceReport();
+      } else {
+        Toast.makeText(this, "在系統設定找到 Sakura 並允許使用情形存取權",
+            Toast.LENGTH_LONG).show();
+        try {
+          startActivity(DeviceReport.usageAccessIntent());
+        } catch (Throwable ignored) {
+          Toast.makeText(this, "無法開啟系統設定", Toast.LENGTH_SHORT).show();
+        }
+      }
+    });
+    LinearLayout.LayoutParams usageParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+    usageParams.setMargins(dp(4), 0, 0, 0);
+    row2.addView(usage, usageParams);
+    card.addView(row2, spacedParams(dp(10)));
+
+    Button clear = new Button(this);
+    clear.setText("清除電池取樣");
+    styleTonalButton(clear);
+    clear.setTextColor(theme.error);
+    clear.setOnClickListener(view -> {
+      DeviceReport.clearSamples(this);
+      refreshDeviceReport();
+      Toast.makeText(this, "電池取樣已清除", Toast.LENGTH_SHORT).show();
+    });
+    card.addView(clear, spacedParams(dp(10)));
+    refreshDeviceReport();
+    return card;
+  }
+
+  private void refreshDeviceReport() {
+    if (deviceResultView == null) return;
+    try {
+      deviceResultView.setText(DeviceReport.build(this, deviceIncludeUsage));
+    } catch (Throwable error) {
+      deviceResultView.setText("報告產生失敗：" + error.getClass().getSimpleName());
+    }
+  }
+
   private View buildDiagnosticsDetailPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(detailHeader("探測與診斷", "Hook 狀態、崩潰報告與原生分類探測。"));
+    root.addView(detailHeader("探測與診斷", "手機效能報告、LINE 效能診斷、Hook 狀態與崩潰報告。"));
+    root.addView(buildPerfCard());
+    root.addView(buildDeviceReportCard());
 
     LinearLayout card = card();
     ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = 0;
@@ -2993,6 +5028,8 @@ public final class MainActivity extends Activity {
   }
 
   private void refreshProbeResult() {
+    refreshPerfResult();
+    refreshDeviceReport();
     if (probeResultView == null) return;
     String result = ProbeReceiver.diagnosticsText(this);
     probeResultView.setText(result != null ? result : "尚無探測結果。");
@@ -3016,11 +5053,11 @@ public final class MainActivity extends Activity {
     card.addView(helpBlock("Local 模式",
         "安裝本模組後，在 NPatch 管理器啟用並把 LINE 加入作用域，強制停止後重開 LINE。"));
     card.addView(helpBlock("Integrated／Knot 打包模式",
-        "先備份聊天記錄，重新打包 LINE 時同時嵌入 Knot 與 Sakura Always，"
+        "先備份聊天記錄，重新打包 LINE 時同時嵌入 Knot 與 Sakura，"
             + "並保持 MicroG 支援開啟。更新模組後也要重新打包，設定才會生效。"));
     card.addView(helpBlock("小提示",
         "底部右邊的圓形按鈕可以直接開啟 LINE 看效果；"
-            + "效果、分類與翻譯的調整都會即時同步，不用重開 App。"));
+            + "效果、分類與動畫的調整都會即時同步，不用重開 App。"));
     root.addView(card);
     return pageScroll(root);
   }
@@ -3045,13 +5082,22 @@ public final class MainActivity extends Activity {
     ChatListReceiver.onChatListStored = () -> runOnUiThread(this::refreshChatChecklist);
     // LINE-side edits (0.4.1) sync back here; refresh without pushing anything to LINE.
     CategoriesReceiver.onConfigStored = () -> runOnUiThread(this::reloadConfigFromPrefs);
-    ProbeReceiver.onProbeStored = () -> runOnUiThread(this::refreshProbeResult);
+    ProbeReceiver.onProbeStored = () -> runOnUiThread(() -> {
+      refreshProbeResult();
+      if (currentTab == TAB_PERF && currentDetail < 0) refreshDashboard();
+    });
     refreshProbeResult();
+    if (currentTab == TAB_PERF && currentDetail < 0) {
+      refreshDashboard();
+      dashHandler.removeCallbacks(dashAutoRefresh);
+      dashHandler.postDelayed(dashAutoRefresh, 2000);
+    }
     reloadConfigFromPrefs();
   }
 
   @Override
   protected void onPause() {
+    dashHandler.removeCallbacks(dashAutoRefresh);
     ChatListReceiver.onChatListStored = null;
     CategoriesReceiver.onConfigStored = null;
     ProbeReceiver.onProbeStored = null;

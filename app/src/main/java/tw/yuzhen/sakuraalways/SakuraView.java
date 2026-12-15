@@ -2,6 +2,8 @@ package tw.yuzhen.sakuraalways;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -17,7 +19,9 @@ import java.util.Random;
  * fall: sakura/snow/maple drift down, rain streaks fast, hearts (5) sink slowly while
  * rocking and pulsing, stars (6) twinkle on a slow descent, bubbles (7) rise with a wobble
  * and vanish at the top, fireflies (8) wander freely in every direction while blinking,
- * ginkgo leaves (9) flip as they flutter down, and confetti (10) tumbles down fast.
+ * ginkgo leaves (9) flip as they flutter down, confetti (10) tumbles down fast,
+ * meteors (11) streak diagonally with a glowing tail, and the starfield (12)
+ * twinkles on a near-still slow drift (both made for AMOLED black).
  *
  * <p>Rain is drawn as thin, fast, slightly slanted streaks rather than big cartoon drops, so it
  * reads as real rain over a chat background. Size, speed (movement speed) and density come
@@ -49,6 +53,12 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   private static final int[] GINKGO_COLORS = {
     0xFFF2D16B, 0xFFE9C44A, 0xFFC9D66B, 0xFFF5DE7A, 0xFFA8C256, 0xFFEBCB5A
   };
+  private static final int[] METEOR_COLORS = {
+    0xFFFFFFFF, 0xFFDCEEFF, 0xFFFFE9C9, 0xFFC9F7E3, 0xFFFFD1DC
+  };
+  private static final int[] STARFIELD_COLORS = {
+    0xFFFFFFFF, 0xFFDCEEFF, 0xFFFFF3B0, 0xFFC9D6FF, 0xFFFFE3EC
+  };
   private static final int[] CONFETTI_COLORS = {
     0xFFFF6B8A, 0xFF4ECDC4, 0xFFFFD166, 0xFF6C8CFF, 0xFF95D66B, 0xFFC77DFF, 0xFFFF9F45
   };
@@ -69,6 +79,14 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   // dt is measured from the last *rendered* frame, so motion speed is unchanged.
   private static final long MIN_FRAME_INTERVAL_NANOS = 30_000_000L;
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+  // 1.3.0 petal gradient (reference: pale top -> deeper pink base), drawn in
+  // unit space under the particle transform; one shared shader, no per-frame
+  // allocation. Overlay over the particle's base tint keeps color variety.
+  private static final LinearGradient PETAL_GRADIENT = new LinearGradient(
+      0f, -0.95f, 0f, 0.98f,
+      new int[] {0xE6FFFFFF, 0x66FFC7D6, 0x00E75480},
+      new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+  private final Paint petalGradientPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final RectF scratchRect = new RectF();
   // Seconds of effect time, advanced by dt * speedScale so pulse/twinkle/blink/flip
@@ -93,16 +111,72 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   private static volatile boolean overlayHidden;
   private static volatile int lastOverlayHiddenCount;
   private static volatile int overlayHideCalls;
+  // 1.5.3 transition render load-shed proof counters.
+  private static volatile int transitionStopCalls;
+  private static volatile int transitionResumeCalls;
+  private static volatile int transitionDrawsSuppressed;
+  private static volatile int transitionViewsStopped;
+  private static volatile int transitionPeakInstances;
+  private static volatile int overlayRegisteredTotal;
+  static int transitionStopCalls() { return transitionStopCalls; }
+  static int transitionResumeCalls() { return transitionResumeCalls; }
+  static int transitionDrawsSuppressed() { return transitionDrawsSuppressed; }
 
   static int lastOverlayHiddenCount() { return lastOverlayHiddenCount; }
   static int overlayHideCalls() { return overlayHideCalls; }
   static int overlayInstanceCount() { return INSTANCES.size(); }
+  static int transitionViewsStopped() { return transitionViewsStopped; }
+  static int transitionPeakInstances() { return transitionPeakInstances; }
+  static int overlayRegisteredTotal() { return overlayRegisteredTotal; }
+  static int overlayAttachedCount() {
+    int n = 0;
+    for (SakuraView v : INSTANCES) if (v.isAttachedToWindow()) n++;
+    return n;
+  }
+  /** Re-register an overlay found in a decor tree (1.5.4): onPause detach
+   * removes it from INSTANCES, so a transition starting after pause found
+   * instances=0 even though the view was still in the window. */
+  static void registerFound(android.view.View root) {
+    if (root == null) return;
+    if (root instanceof SakuraView) {
+      if (INSTANCES.add((SakuraView) root)) overlayRegisteredTotal++;
+      return;
+    }
+    if (root instanceof android.view.ViewGroup) {
+      android.view.ViewGroup g = (android.view.ViewGroup) root;
+      for (int i = 0; i < g.getChildCount(); i++) registerFound(g.getChildAt(i));
+    }
+  }
 
   static void setTransitionPaused(boolean paused) {
+    // 1.5.4: do NOT early-return when already paused. The chat overlay
+    // attaches onResume mid-transition, after prepareEnter already paused;
+    // the old early return meant repeat pause calls never stopped the
+    // newly attached instance, so stars stayed visible during the slide.
+    boolean changed = transitionPaused != paused;
     transitionPaused = paused;
+    if (paused) { if (changed) transitionStopCalls++; }
+    else if (changed) transitionResumeCalls++;
+    if (paused) transitionPeakInstances =
+        Math.max(transitionPeakInstances, INSTANCES.size());
     for (SakuraView view : INSTANCES) {
-      if (paused) view.stop();
-      else view.start();
+      try {
+        if (paused) {
+          // 1.5.3: truly stop redraw, not just the frame callback. GONE +
+          // no layer removes the full-screen star layer from compositing
+          // for the ~300ms transition; restored below when it ends.
+          // (Short transition-only pause, not a perf-guard shutdown.)
+          if (view.getVisibility() == VISIBLE || view.running) transitionViewsStopped++;
+          view.stop();
+          view.setVisibility(GONE);
+          view.setLayerType(LAYER_TYPE_NONE, null);
+        } else if (!overlayHidden && !view.settings.isOff()) {
+          view.setLayerType(LAYER_TYPE_HARDWARE, null);
+          view.setVisibility(VISIBLE);
+          view.start();
+        }
+      } catch (Throwable ignored) {
+      }
     }
   }
 
@@ -123,7 +197,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
           view.setLayerType(LAYER_TYPE_NONE, null);
           view.invalidate();
           count++;
-        } else if (!view.settings.isOff()) {
+        } else if (!transitionPaused && !view.settings.isOff()) {
           view.setLayerType(LAYER_TYPE_HARDWARE, null);
           view.setVisibility(VISIBLE);
           view.start();
@@ -140,7 +214,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
 
   public SakuraView(Context context) {
     super(context);
-    INSTANCES.add(this);
+    if (INSTANCES.add(this)) overlayRegisteredTotal++;
     density = context.getResources().getDisplayMetrics().density;
     setWillNotDraw(false);
     setLayerType(LAYER_TYPE_HARDWARE, null);
@@ -163,7 +237,9 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
       setVisibility(GONE);
       return;
     }
-    if (overlayHidden) {
+    if (overlayHidden || transitionPaused) {
+      // No invalidate/start mid-transition (1.5.3): a settings broadcast
+      // landing during the slide used to force a full-screen redraw.
       stop();
       setVisibility(GONE);
       setLayerType(LAYER_TYPE_NONE, null);
@@ -196,8 +272,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   @Override
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
-    INSTANCES.add(this);
-    if (overlayHidden) {
+    if (INSTANCES.add(this)) overlayRegisteredTotal++;
+    if (overlayHidden || transitionPaused) {
       stop();
       setVisibility(GONE);
       setLayerType(LAYER_TYPE_NONE, null);
@@ -241,8 +317,17 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   }
 
   @Override
+  public void invalidate() {
+    if (transitionPaused || overlayHidden) { transitionDrawsSuppressed++; return; }
+    super.invalidate();
+  }
+
+  @Override
   public void doFrame(long frameTimeNanos) {
-    if (!running) return;
+    if (!running || transitionPaused || overlayHidden) {
+      if (transitionPaused || overlayHidden) transitionDrawsSuppressed++;
+      running = false; return;
+    }
     // Frame cap (~30fps, see MIN_FRAME_INTERVAL_NANOS): skip vsyncs that arrive
     // too soon after the last rendered frame without updating lastFrameNanos,
     // so the next rendered frame's dt covers the whole interval and particle
@@ -289,6 +374,11 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         return clampInt(width / Math.max(1, Math.round(44 * density)), 12, 24);
       case EffectSettings.EFFECT_CONFETTI:
         return clampInt(width / Math.max(1, Math.round(20 * density)), 30, 60);
+      case EffectSettings.EFFECT_METEOR:
+        // Sparse: a meteor shower reads by rarity, not density of streaks.
+        return clampInt(width / Math.max(1, Math.round(90 * density)), 5, 12);
+      case EffectSettings.EFFECT_STARFIELD:
+        return clampInt(width / Math.max(1, Math.round(7 * density)), 90, 170);
       case EffectSettings.EFFECT_SAKURA:
       default:
         return clampInt(width / Math.max(1, Math.round(28 * density)), 28, 56);
@@ -302,9 +392,15 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     float speedScale = settings.speedScale();
     effectTimeSeconds += dt * speedScale;
     boolean rain = EffectSettings.EFFECT_RAIN.equals(settings.effect);
+    boolean meteor = EffectSettings.EFFECT_METEOR.equals(settings.effect);
+    boolean starfield = EffectSettings.EFFECT_STARFIELD.equals(settings.effect);
     boolean bubble = EffectSettings.EFFECT_BUBBLE.equals(settings.effect);
     boolean firefly = EffectSettings.EFFECT_FIREFLY.equals(settings.effect);
     float sizeScale = settings.sizeScale();
+    // 1.5.1 particle tuning (100/100/0 = 1.5.0 physics).
+    float swayScale = settings.particleSwayPercent / 100f;
+    float spinScale = settings.particleSpinPercent / 100f;
+    float windPx = settings.particleWindPercent * 0.6f * density;
 
     // Index loop: for-each over ArrayList allocates an Iterator per frame.
     for (int i = 0, n = particles.size(); i < n; i++) {
@@ -316,12 +412,12 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         // fallSpeed is only a faint downward bias so they eventually recycle.
         particle.x +=
             (float) Math.sin(effectTimeSeconds * particle.swaySpeed + particle.phase)
-                * particle.sway
+                * particle.sway * swayScale
                 * speedScale
                 * dt;
         particle.y +=
             ((float) Math.cos(effectTimeSeconds * particle.aux + particle.auxPhase)
-                    * particle.sway
+                    * particle.sway * swayScale
                     * 0.75f
                     * speedScale
                 + fall)
@@ -329,32 +425,50 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
       } else {
         // Bubbles carry a negative fallSpeed, so this same step floats them upward.
         particle.y += fall * dt;
-        if (rain) {
+        particle.x += windPx * dt;
+        if (meteor) {
+          // Diagonal streak: horizontal velocity is a fixed ratio of the
+          // vertical (driftRatio < 0 = down-left), no sway, no rotation.
+          particle.x += fall * particle.driftRatio * dt;
+        } else if (starfield) {
+          // Near-still drift: tiny parallax sway, stars barely move.
+          particle.x += (float) Math.sin(effectTimeSeconds * particle.swaySpeed
+              + particle.phase) * particle.sway * swayScale * dt;
+        } else if (rain) {
           particle.x += fall * particle.driftRatio * dt;
         } else {
           particle.x +=
               (float) Math.sin(timeSeconds * particle.swaySpeed + particle.phase)
-                  * particle.sway
+                  * particle.sway * swayScale
                   * dt;
-          particle.rotation += particle.rotationSpeed * dt;
+          particle.rotation += particle.rotationSpeed * spinScale * dt;
         }
       }
       // Firefly extent covers the glow halo, not just the core dot.
-      float extent = particle.size * sizeScale * (firefly ? 4f : 1f);
+      float extent = particle.size * sizeScale * (firefly ? 4f : meteor ? 2.2f : 1f);
       if (bubble) {
         // Reached the top: vanish and respawn below the bottom edge.
         if (particle.y + extent < 0) resetParticle(particle, width, false);
       } else if (particle.y - extent > height || (firefly && particle.y + extent < 0)) {
         resetParticle(particle, width, false);
       }
-      if (particle.x < -70 * density) particle.x = width + 50 * density;
-      if (particle.x > width + 70 * density) particle.x = -50 * density;
+      if (meteor) {
+        // Fully past the left/bottom edge (tail included): respawn top-right.
+        if (particle.x + extent < 0 || particle.y - extent > height) {
+          resetParticle(particle, width, false);
+        }
+      } else if (particle.x < -70 * density) particle.x = width + 50 * density;
+      else if (particle.x > width + 70 * density) particle.x = -50 * density;
     }
   }
 
   @Override
   protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
+    if (transitionPaused || overlayHidden) {
+      transitionDrawsSuppressed++;
+      return;
+    }
     if (settings.isOff()) return;
     // Hoisted out of the particle loop (0.9.5): effect/sizeScale are frame-constant,
     // and the index loop avoids the Iterator allocation of for-each over ArrayList.
@@ -391,6 +505,12 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         case EffectSettings.EFFECT_CONFETTI:
           drawConfetti(canvas, particle, sizeScale);
           break;
+        case EffectSettings.EFFECT_METEOR:
+          drawMeteor(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_STARFIELD:
+          drawStarfield(canvas, particle, sizeScale);
+          break;
         case EffectSettings.EFFECT_SAKURA:
         default:
           drawPetal(canvas, particle, sizeScale);
@@ -411,7 +531,10 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.rotate(particle.rotation);
     canvas.scale(s, s);
     canvas.drawPath(PETAL_PATH, paint);
-    canvas.drawLine(0f, -0.38f, 0f, 0.42f, strokePaint);
+    petalGradientPaint.setShader(PETAL_GRADIENT);
+    petalGradientPaint.setAlpha(Math.min(190, particle.alpha));
+    canvas.drawPath(PETAL_PATH, petalGradientPaint);
+    canvas.drawLine(0f, -0.34f, 0f, 0.55f, strokePaint);
     canvas.restore();
   }
 
@@ -626,6 +749,78 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.restore();
   }
 
+  private void drawMeteor(Canvas canvas, Particle particle, float sizeScale) {
+    // Bright head + tapered glowing tail opposite the velocity vector.
+    // Layered strokes (wide faint -> narrow bright) fake the glow without
+    // a blur filter; alpha breathes so streaks flare and fade (aux = rate).
+    float tail = particle.size * sizeScale;
+    float vx = particle.driftRatio;
+    float vy = 1f;
+    float len = (float) Math.sqrt(vx * vx + vy * vy);
+    float ux = vx / len;
+    float uy = vy / len;
+    float tailX = particle.x - ux * tail;
+    float tailY = particle.y - uy * tail;
+    float flare = 0.72f + 0.28f
+        * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    strokePaint.setColor(particle.color);
+    strokePaint.setStrokeCap(Paint.Cap.ROUND);
+    // Outer glow.
+    strokePaint.setAlpha(clampAlpha(particle.alpha * 0.16f * flare));
+    strokePaint.setStrokeWidth(particle.strokeWidth * density * 3.4f * sizeScale);
+    canvas.drawLine(tailX, tailY, particle.x, particle.y, strokePaint);
+    // Mid tail (shorter, brighter).
+    strokePaint.setAlpha(clampAlpha(particle.alpha * 0.45f * flare));
+    strokePaint.setStrokeWidth(particle.strokeWidth * density * 1.8f * sizeScale);
+    canvas.drawLine(particle.x - ux * tail * 0.72f, particle.y - uy * tail * 0.72f,
+        particle.x, particle.y, strokePaint);
+    // Core streak.
+    strokePaint.setAlpha(clampAlpha(particle.alpha * flare));
+    strokePaint.setStrokeWidth(particle.strokeWidth * density * sizeScale);
+    canvas.drawLine(particle.x - ux * tail * 0.45f, particle.y - uy * tail * 0.45f,
+        particle.x, particle.y, strokePaint);
+    // Head: halo + white core.
+    paint.setColor(particle.color);
+    paint.setAlpha(clampAlpha(particle.alpha * 0.35f * flare));
+    canvas.drawCircle(particle.x, particle.y,
+        particle.strokeWidth * density * 2.6f * sizeScale, paint);
+    paint.setColor(0xFFFFFFFF);
+    paint.setAlpha(clampAlpha(255f * flare));
+    canvas.drawCircle(particle.x, particle.y,
+        particle.strokeWidth * density * 1.15f * sizeScale, paint);
+  }
+
+  private void drawStarfield(Canvas canvas, Particle particle, float sizeScale) {
+    // Twinkling field stars: mostly tiny dots, a few four-point sparkles
+    // (variant 1). Twinkle is per-star phase/frequency (aux), alpha and a
+    // touch of scale breathe together; made to sit on AMOLED black.
+    float twinkle = 0.5f + 0.5f
+        * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    twinkle = twinkle * twinkle;
+    float alpha = particle.alpha * (0.18f + 0.82f * twinkle);
+    float s = particle.size * sizeScale * (0.8f + 0.4f * twinkle);
+    paint.setColor(particle.color);
+    if (particle.variant == 1) {
+      paint.setAlpha(clampAlpha(alpha * 0.28f));
+      canvas.drawCircle(particle.x, particle.y, s * 2.6f, paint);
+      paint.setAlpha(clampAlpha(alpha));
+      canvas.save();
+      canvas.translate(particle.x, particle.y);
+      canvas.rotate(particle.rotation);
+      canvas.scale(s, s);
+      canvas.drawPath(SPARKLE_PATH, paint);
+      canvas.restore();
+      paint.setColor(0xFFFFFFFF);
+      paint.setAlpha(clampAlpha(alpha));
+      canvas.drawCircle(particle.x, particle.y, s * 0.14f, paint);
+    } else {
+      paint.setAlpha(clampAlpha(alpha * 0.22f));
+      canvas.drawCircle(particle.x, particle.y, s * 2.8f, paint);
+      paint.setAlpha(clampAlpha(alpha));
+      canvas.drawCircle(particle.x, particle.y, s, paint);
+    }
+  }
+
   private Particle newParticle(int width, int height, boolean anywhere) {
     Particle particle =
         particlePool.isEmpty() ? new Particle() : particlePool.remove(particlePool.size() - 1);
@@ -761,6 +956,40 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         particle.alpha = 170 + random.nextInt(85);
         particle.color = CONFETTI_COLORS[random.nextInt(CONFETTI_COLORS.length)];
         break;
+      case EffectSettings.EFFECT_METEOR:
+        // Fast diagonal streak down-left; size = tail length. Spawn along
+        // the top and right edges so the shower crosses the whole screen.
+        particle.size = (90f + random.nextFloat() * 130f) * density;
+        particle.fallSpeed = (420f + random.nextFloat() * 380f) * density;
+        particle.driftRatio = -(0.55f + random.nextFloat() * 0.5f);
+        particle.sway = 0f;
+        particle.swaySpeed = 0f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 2.2f + random.nextFloat() * 2.4f;
+        particle.strokeWidth = 1.1f + random.nextFloat() * 1.1f;
+        particle.alpha = 170 + random.nextInt(85);
+        particle.color = METEOR_COLORS[random.nextInt(METEOR_COLORS.length)];
+        if (!anywhere) {
+          particle.x = width * (0.25f + random.nextFloat() * 0.95f);
+          particle.y = -random.nextFloat() * 160 * density;
+        }
+        break;
+      case EffectSettings.EFFECT_STARFIELD:
+        // Tiny field stars, near-still: fallSpeed is a whisper of downward
+        // drift (parallax by size), twinkle carries the motion.
+        particle.variant = random.nextFloat() < 0.12f ? 1 : 0;
+        particle.size = particle.variant == 1
+            ? (3.4f + random.nextFloat() * 3.2f) * density
+            : (0.7f + random.nextFloat() * 1.5f) * density;
+        particle.fallSpeed = (1.5f + particle.size / density * 2.2f
+            + random.nextFloat() * 2.5f) * density;
+        particle.sway = (1.2f + random.nextFloat() * 2.4f) * density;
+        particle.swaySpeed = 0.12f + random.nextFloat() * 0.3f;
+        particle.rotationSpeed = -6f + random.nextFloat() * 12f;
+        particle.aux = 0.7f + random.nextFloat() * 2.1f;
+        particle.alpha = 140 + random.nextInt(115);
+        particle.color = STARFIELD_COLORS[random.nextInt(STARFIELD_COLORS.length)];
+        break;
       case EffectSettings.EFFECT_SAKURA:
       default:
         particle.size = (7f + random.nextFloat() * 9f) * density;
@@ -774,12 +1003,18 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     }
   }
 
+  /**
+   * Single sakura petal (1.3.0, from the user's reference): elongated oval
+   * body tapering to a soft point at the base, with the characteristic
+   * V-shaped notch between two rounded lobes at the tip. Not heart-shaped.
+   */
   private static Path buildPetalPath() {
     Path path = new Path();
-    path.moveTo(0f, -0.55f);
-    path.cubicTo(0.42f, -0.92f, 0.88f, -0.28f, 0.36f, 0.24f);
-    path.cubicTo(0.16f, 0.58f, -0.16f, 0.58f, -0.36f, 0.24f);
-    path.cubicTo(-0.88f, -0.28f, -0.42f, -0.92f, 0f, -0.55f);
+    path.moveTo(0f, -0.60f); // notch valley
+    path.cubicTo(-0.16f, -0.92f, -0.58f, -0.90f, -0.68f, -0.46f); // left lobe
+    path.cubicTo(-0.78f, 0.02f, -0.46f, 0.60f, 0f, 0.98f); // left side to base point
+    path.cubicTo(0.46f, 0.60f, 0.78f, 0.02f, 0.68f, -0.46f); // right side
+    path.cubicTo(0.58f, -0.90f, 0.16f, -0.92f, 0f, -0.60f); // right lobe to notch
     path.close();
     return path;
   }

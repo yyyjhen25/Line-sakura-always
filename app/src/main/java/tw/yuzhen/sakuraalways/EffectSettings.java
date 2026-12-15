@@ -7,7 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 
 /**
- * Settings shared between the Sakura Always settings app and the overlay running inside LINE.
+ * Settings shared between the Sakura settings app and the overlay running inside LINE.
  *
  * <p>The settings app owns the source of truth in its own SharedPreferences and exposes it through
  * {@link SettingsProvider}. The LINE process queries that provider on resume, caches the result in
@@ -37,6 +37,9 @@ public final class EffectSettings {
   public static final String EFFECT_FIREFLY = "firefly";
   public static final String EFFECT_GINKGO = "ginkgo";
   public static final String EFFECT_CONFETTI = "confetti";
+  // 1.4.0: meteor streaks + twinkling starfield (AMOLED companions).
+  public static final String EFFECT_METEOR = "meteor";
+  public static final String EFFECT_STARFIELD = "starfield";
   // Plural aliases for the 0.9.0 effects (same stored values).
   public static final String EFFECT_HEARTS = EFFECT_HEART;
   public static final String EFFECT_STARS = EFFECT_STAR;
@@ -46,11 +49,13 @@ public final class EffectSettings {
   /** Picker order; index = effect id (see above). */
   public static final String[] EFFECT_VALUES = {
     EFFECT_SAKURA, EFFECT_SNOW, EFFECT_MAPLE, EFFECT_RAIN, EFFECT_OFF,
-    EFFECT_HEART, EFFECT_STAR, EFFECT_BUBBLE, EFFECT_FIREFLY, EFFECT_GINKGO, EFFECT_CONFETTI
+    EFFECT_HEART, EFFECT_STAR, EFFECT_BUBBLE, EFFECT_FIREFLY, EFFECT_GINKGO, EFFECT_CONFETTI,
+    EFFECT_METEOR, EFFECT_STARFIELD
   };
   /** Display names matching {@link #EFFECT_VALUES} by index (no emoji; UI may add its own). */
   public static final String[] EFFECT_NAMES = {
-    "櫻花", "雪花", "楓葉", "雨滴", "關閉", "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片"
+    "櫻花", "雪花", "楓葉", "雨滴", "關閉", "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片",
+    "流星", "星空"
   };
   public static final int EFFECT_COUNT = EFFECT_VALUES.length;
 
@@ -88,6 +93,8 @@ public final class EffectSettings {
       case EFFECT_FIREFLY:
       case EFFECT_GINKGO:
       case EFFECT_CONFETTI:
+      case EFFECT_METEOR:
+      case EFFECT_STARFIELD:
         return effect;
       case "hearts":
         return EFFECT_HEART;
@@ -99,16 +106,66 @@ public final class EffectSettings {
         return EFFECT_BUBBLE;
       case "fireflies":
         return EFFECT_FIREFLY;
+      case "meteors":
+      case "shooting_star":
+        return EFFECT_METEOR;
+      case "star_field":
+      case "night_sky":
+        return EFFECT_STARFIELD;
       default:
         return null;
     }
   }
 
-  // Animation transition styles (0.6.0).
+  // Animation transition styles (0.6.0; list expanded 1.5.0, inspired by
+  // AwesomeNavigation / LightNavigation / glide_transitions / FragmentAnimations).
   public static final String TRANSITION_DEFAULT = "default";
   public static final String TRANSITION_IOS_PUSH = "ios_push";
+  /** Legacy alias of scale-fade, kept so old prefs/backups keep working. */
   public static final String TRANSITION_IOS_ZOOM = "ios_zoom";
+  public static final String TRANSITION_FADE = "fade";
+  public static final String TRANSITION_SCALE_FADE = "scale_fade";
+  public static final String TRANSITION_CUBE = "cube";
+  public static final String TRANSITION_FLIP = "flip";
+  public static final String TRANSITION_DOOR = "door";
+  public static final String TRANSITION_STACK = "stack";
+  public static final String TRANSITION_BOTTOM = "bottom";
+  public static final String TRANSITION_ZOOM = "zoom";
   public static final String TRANSITION_NONE = "none";
+  /** 1.5.2: expand from the tapped row/icon position, shrink back to it. */
+  public static final String TRANSITION_CLICK_ZOOM = "click_zoom";
+
+  /** Picker order for the 動畫頁 transition list (1.5.0). */
+  public static final String[] TRANSITION_VALUES = {
+    TRANSITION_DEFAULT, TRANSITION_IOS_PUSH, TRANSITION_FADE, TRANSITION_SCALE_FADE,
+    TRANSITION_CUBE, TRANSITION_FLIP, TRANSITION_DOOR, TRANSITION_STACK,
+    TRANSITION_BOTTOM, TRANSITION_ZOOM, TRANSITION_NONE
+  };
+  public static final String[] TRANSITION_NAMES = {
+    "系統預設", "iOS 滑入視差", "淡入", "縮放淡入", "立方體", "翻頁",
+    "門開", "堆疊", "底部彈出", "縮放", "無動畫"
+  };
+  public static final String[] TRANSITION_DESCS = {
+    "LINE 原本的轉場", "新畫面右滑入，舊畫面視差左移", "新畫面淡入覆蓋",
+    "縮小淡入放大至定位", "像立方體側面轉入", "像翻書頁翻入",
+    "以左緣為軸像開門", "新畫面疊上，舊畫面縮小退後", "從底部滑上",
+    "從小放大至定位", "立即切換，無轉場"
+  };
+
+  /** Canonical style: legacy ios_zoom reads as scale_fade everywhere. */
+  public static String normalizeTransition(String style) {
+    if (TRANSITION_IOS_ZOOM.equals(style)
+        || TRANSITION_CLICK_ZOOM.equals(style)) return TRANSITION_SCALE_FADE;
+    return isKnownTransition(style) ? style : TRANSITION_DEFAULT;
+  }
+
+  public static String transitionName(String style) {
+    String normalized = normalizeTransition(style);
+    for (int i = 0; i < TRANSITION_VALUES.length; i++) {
+      if (TRANSITION_VALUES[i].equals(normalized)) return TRANSITION_NAMES[i];
+    }
+    return TRANSITION_NAMES[0];
+  }
 
   // Message appearance animation (0.6.0, experimental).
   public static final String MESSAGE_DEFAULT = "default";
@@ -133,18 +190,106 @@ public final class EffectSettings {
   public static final String KEY_GLOBAL_EFFECT = "global_effect";
   public static final String KEY_SHOW_UNREAD_FOLDER = "show_unread_folder";
   public static final String KEY_PAGE_EFFECTS = "page_effects_mask";
-  public static final String KEY_TRANSLATE_ENABLED = "translate_enabled";
-  /** Legacy single target (pre-0.8.3); migrated to the outgoing target. */
-  public static final String KEY_TRANSLATE_TARGET = "translate_target";
-  public static final String KEY_TRANSLATE_INCOMING_TARGET = "translate_incoming_target";
-  public static final String KEY_TRANSLATE_OUTGOING_TARGET = "translate_outgoing_target";
-  public static final String KEY_TRANSLATE_ENGINE = "translate_engine";
-  public static final String KEY_LLM_ENDPOINT = "llm_endpoint";
-  public static final String KEY_LLM_MODEL = "llm_model";
-  public static final String KEY_LLM_API_KEY = "llm_api_key";
   public static final String KEY_MATERIAL_YOU = "material_you";
-  /** Separate module-app-only prefs for the API key; never written to the shared cache. */
-  public static final String SECRETS_PREFS_NAME = "sakura_secrets";
+  /** Performance diagnostics (1.0.1, default on, cheap counters only). */
+  public static final String KEY_PERF_DIAG = "perf_diag_enabled";
+  /** Performance guard (1.0.2, default on): trim/throttle/restart under memory pressure. */
+  public static final String KEY_PERF_GUARD = "perf_guard_enabled";
+  /** Accent colour override (1.1.0); 0 = sakura default / Material You. */
+  public static final String KEY_ACCENT_COLOR = "accent_color";
+  /** AMOLED pure-black background (1.4.0, default off). */
+  public static final String KEY_AMOLED = "amoled_black";
+
+  // ---- 1.5.1 fine-grained motion tuning (iOS-animation concepts, own code) ----
+  // Hero = shared-element morph, Gemini = scroll-driven list transforms,
+  // SkeletonView/TABAnimated = shimmer, NVActivityIndicatorView = loading
+  // styles, TKSwitcher/PinterestSegment = elastic segmented bubble,
+  // TKRubberIndicator = rubber tab indicator, NotificationBanner = top
+  // banner, GetStream effects = particle sway/spin/wind. No Swift code or
+  // libraries are used; every value below is clamped in the constructor and
+  // defaults reproduce 1.5.0 behaviour, so old prefs/backups keep working.
+  public static final String LIST_SCROLL_NONE = "none";
+  public static final String LIST_SCROLL_SCALE = "scale";
+  public static final String LIST_SCROLL_FADE = "fade";
+  public static final String LIST_SCROLL_TILT = "tilt";
+  /** 1.5.2: rows drift against scroll direction (parallax displacement). */
+  public static final String LIST_SCROLL_PARALLAX = "parallax";
+  public static final String[] LIST_SCROLL_VALUES = {
+      LIST_SCROLL_NONE, LIST_SCROLL_SCALE, LIST_SCROLL_FADE, LIST_SCROLL_TILT,
+      LIST_SCROLL_PARALLAX};
+  public static final String[] LIST_SCROLL_NAMES = {"無", "縮放", "淡出", "傾斜", "視差"};
+
+  public static final String BANNER_NONE = "none";
+  public static final String BANNER_SLIDE = "slide";
+  public static final String BANNER_FADE = "fade";
+  public static final String BANNER_POP = "pop";
+  public static final String[] BANNER_VALUES = {
+      BANNER_SLIDE, BANNER_FADE, BANNER_POP, BANNER_NONE};
+  public static final String[] BANNER_NAMES = {"頂部滑入", "淡入", "彈出", "關閉"};
+
+  public static final String LOADING_DOTS = "dots";
+  public static final String LOADING_RING = "ring";
+  public static final String LOADING_BARS = "bars";
+  public static final String LOADING_NONE = "none";
+  public static final String[] LOADING_VALUES = {
+      LOADING_DOTS, LOADING_RING, LOADING_BARS, LOADING_NONE};
+  public static final String[] LOADING_NAMES = {"圓點", "圓環", "音波條", "關閉"};
+
+  public static final String KEY_SPRING_STIFFNESS = "spring_stiffness";
+  public static final String KEY_SPRING_DAMPING = "spring_damping_percent";
+  public static final String KEY_TRANSITION_MS = "transition_duration_ms";
+  public static final String KEY_PARALLAX = "parallax_percent";
+  public static final String KEY_TRANSITION_DEPTH = "transition_depth_percent";
+  public static final String KEY_RUBBER_BAND = "rubber_band_percent";
+  public static final String KEY_SWIPE_THRESHOLD = "swipe_threshold_percent";
+  public static final String KEY_SWIPE_FLING = "swipe_fling_dp";
+  public static final String KEY_SWIPE_PROJECTION = "swipe_projection_ms";
+  public static final String KEY_EDGE_SHADOW = "edge_shadow_percent";
+  public static final String KEY_STAGGER_MS = "stagger_ms";
+  public static final String KEY_PRESS_DEPTH = "press_depth_percent";
+  public static final String KEY_SWITCH_POP = "switch_pop_percent";
+  public static final String KEY_SEGMENT_ELASTIC = "segment_elastic_percent";
+  public static final String KEY_INDICATOR_RUBBER = "indicator_rubber_percent";
+  public static final String KEY_LIST_SCROLL = "list_scroll_effect";
+  public static final String KEY_LIST_SCROLL_STRENGTH = "list_scroll_strength";
+  public static final String KEY_SHIMMER = "shimmer_enabled";
+  public static final String KEY_SHIMMER_SPEED = "shimmer_speed_percent";
+  public static final String KEY_BANNER_STYLE = "banner_style";
+  public static final String KEY_BANNER_HOLD_MS = "banner_hold_ms";
+  public static final String KEY_LOADING_STYLE = "loading_style";
+  public static final String KEY_HERO_MORPH = "hero_morph_enabled";
+  public static final String KEY_HERO_MORPH_PERCENT = "hero_morph_percent";
+  public static final String KEY_MESSAGE_BOUNCE = "message_bounce_percent";
+  public static final String KEY_NAV_BOUNCE = "nav_bounce_percent";
+  public static final String KEY_FOLDER_SLIDE_DP = "folder_slide_dp";
+  public static final String KEY_FOLDER_FADE = "folder_fade_percent";
+  public static final String KEY_PARTICLE_SWAY = "particle_sway_percent";
+  public static final String KEY_PARTICLE_SPIN = "particle_spin_percent";
+  public static final String KEY_PARTICLE_WIND = "particle_wind_percent";
+  // ---- 1.5.2 list-scroll physics + frame guard ----
+  // Smooth = lerp follow of the scroll transform (higher = silkier, laggier);
+  // friction = glide inertia (100 = stock, higher = longer glide);
+  // overscroll = edge rubber strength; frame guard auto-degrades the
+  // effect when frames run long so scrolling stays smooth first.
+  public static final String KEY_SCROLL_SMOOTH = "scroll_smooth_percent";
+  public static final String KEY_SCROLL_FRICTION = "scroll_friction_percent";
+  public static final String KEY_SCROLL_OVERSCROLL = "scroll_overscroll_percent";
+  public static final String KEY_SCROLL_FRAME_GUARD = "scroll_frame_guard";
+  public static final String KEY_CLICK_ZOOM_START = "click_zoom_start_percent";
+  public static final String KEY_CLICK_ZOOM_DIM = "click_zoom_dim_percent";
+
+  public static boolean isKnownListScroll(String v) {
+    for (String x : LIST_SCROLL_VALUES) if (x.equals(v)) return true;
+    return false;
+  }
+  public static boolean isKnownBanner(String v) {
+    for (String x : BANNER_VALUES) if (x.equals(v)) return true;
+    return false;
+  }
+  public static boolean isKnownLoading(String v) {
+    for (String x : LOADING_VALUES) if (x.equals(v)) return true;
+    return false;
+  }
 
   // Per-page falling-effect toggles (0.8.1), stored as a bitmask.
   public static final int PAGE_UNKNOWN = -1;
@@ -160,12 +305,6 @@ public final class EffectSettings {
   public static final String[] PAGE_NAMES =
       {"聊天室", "聊天列表", "主頁", "逛逛/VOOM", "TODAY", "錢包", "其他頁面"};
 
-  // AI translation (0.8.1).
-  public static final String ENGINE_GOOGLE = "google";
-  public static final String ENGINE_LLM = "llm";
-  public static final String TARGET_EN = "en";
-  public static final String TARGET_ZH_TW = "zh-TW";
-  public static final String TARGET_JA = "ja";
 
   public static final String MODULE_PACKAGE = "tw.yuzhen.sakuraalways";
   public static final String LINE_PACKAGE = "jp.naver.line.android";
@@ -190,11 +329,8 @@ public final class EffectSettings {
   // signature-checked; instead every transported value is size-capped here in
   // the constructor, whichever channel (provider cursor, broadcast bundle,
   // prefs cache) it arrived by. Legit values are far below these caps:
-  // categories JSON is chunked at 40k x <=64, endpoints/models/keys are short.
+  // categories JSON is chunked at 40k x <=64.
   public static final int MAX_CATEGORIES_JSON_CHARS = 4_000_000;
-  public static final int MAX_LLM_ENDPOINT_CHARS = 2048;
-  public static final int MAX_LLM_MODEL_CHARS = 256;
-  public static final int MAX_LLM_API_KEY_CHARS = 512;
   /** Chunked LINE->app broadcasts: 40k-char chunks, at most 64 of them. */
   public static final int MAX_CHUNK_CHARS = 45_000;
   public static final int MAX_CHUNK_TOTAL = 64;
@@ -246,18 +382,52 @@ public final class EffectSettings {
   public final boolean showUnreadFolder;
   /** Per-page falling toggles bitmask (0.8.1); replaces the single global switch. */
   public final int pageEffectsMask;
-  public final boolean translateEnabled;
-  /** 對方訊息翻譯成 (0.8.3, default 繁體中文). */
-  public final String translateIncomingTarget;
-  /** 我的輸入翻譯成 (0.8.3, default English). */
-  public final String translateOutgoingTarget;
-  public final String translateEngine;
-  public final String llmEndpoint;
-  public final String llmModel;
-  /** Transient: transported to LINE by bundle/provider, never saved to the shared cache. */
-  public final String llmApiKey;
   /** Material You dynamic color (0.8.4, default off = sakura pink). */
   public final boolean materialYou;
+  public final boolean perfDiagEnabled;
+  public final boolean perfGuardEnabled;
+  /** Accent override ARGB (1.1.0); 0 keeps sakura / Material You accent. */
+  public final int accentColor;
+  /** AMOLED pure-black palette for settings app + in-LINE dialogs (1.4.0). */
+  public final boolean amoled;
+  // 1.5.1 fine-grained motion tuning; defaults = 1.5.0 behaviour.
+  public final int springStiffness;
+  public final int springDampingPercent;
+  public final int transitionDurationMs;
+  public final int parallaxPercent;
+  public final int transitionDepthPercent;
+  public final int rubberBandPercent;
+  public final int swipeThresholdPercent;
+  public final int swipeFlingDp;
+  public final int swipeProjectionMs;
+  public final int edgeShadowPercent;
+  public final int staggerMs;
+  public final int pressDepthPercent;
+  public final int switchPopPercent;
+  public final int segmentElasticPercent;
+  public final int indicatorRubberPercent;
+  public final String listScrollEffect;
+  public final int listScrollStrength;
+  public final boolean shimmerEnabled;
+  public final int shimmerSpeedPercent;
+  public final String bannerStyle;
+  public final int bannerHoldMs;
+  public final String loadingStyle;
+  public final boolean heroMorphEnabled;
+  public final int heroMorphPercent;
+  public final int messageBouncePercent;
+  public final int navBouncePercent;
+  public final int folderSlideDp;
+  public final int folderFadePercent;
+  public final int particleSwayPercent;
+  public final int particleSpinPercent;
+  public final int particleWindPercent;
+  public final int scrollSmoothPercent;
+  public final int scrollFrictionPercent;
+  public final int scrollOverscrollPercent;
+  public final boolean scrollFrameGuard;
+  public final int clickZoomStartPercent;
+  public final int clickZoomDimPercent;
 
   public EffectSettings(String effect, int sizePercent, int speedPercent, int densityPercent) {
     this(effect, sizePercent, speedPercent, densityPercent, true, true, null);
@@ -306,8 +476,7 @@ public final class EffectSettings {
         nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle, messageAnim,
         stickerSpeedPercent, folderSwitchAnim, bottomNavBounce, swipeBack,
         globalEffect ? PAGE_MASK_ALL : (1 << PAGE_CHAT_ROOM),
-        showUnreadFolder,
-        true, TARGET_ZH_TW, TARGET_EN, ENGINE_GOOGLE, "", "", "", false);
+        showUnreadFolder, false);
   }
 
   public EffectSettings(
@@ -316,9 +485,131 @@ public final class EffectSettings {
       int animSpeedPercent, String transitionStyle, String messageAnim,
       int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
       boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
-      boolean translateEnabled, String translateIncomingTarget, String translateOutgoingTarget,
-      String translateEngine, String llmEndpoint, String llmModel, String llmApiKey,
       boolean materialYou) {
+    this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
+        nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle, messageAnim,
+        stickerSpeedPercent, folderSwitchAnim, bottomNavBounce, swipeBack,
+        pageEffectsMask, showUnreadFolder, materialYou, true, true);
+  }
+
+  public EffectSettings(
+      String effect, int sizePercent, int speedPercent, int densityPercent,
+      boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson,
+      int animSpeedPercent, String transitionStyle, String messageAnim,
+      int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
+      boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
+      boolean materialYou, boolean perfDiagEnabled) {
+    this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
+        nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle, messageAnim,
+        stickerSpeedPercent, folderSwitchAnim, bottomNavBounce, swipeBack,
+        pageEffectsMask, showUnreadFolder, materialYou, perfDiagEnabled, true);
+  }
+
+  public EffectSettings(
+      String effect, int sizePercent, int speedPercent, int densityPercent,
+      boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson,
+      int animSpeedPercent, String transitionStyle, String messageAnim,
+      int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
+      boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
+      boolean materialYou, boolean perfDiagEnabled, boolean perfGuardEnabled) {
+    this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
+        nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle, messageAnim,
+        stickerSpeedPercent, folderSwitchAnim, bottomNavBounce, swipeBack,
+        pageEffectsMask, showUnreadFolder, materialYou, perfDiagEnabled,
+        perfGuardEnabled, 0);
+  }
+
+  public EffectSettings(
+      String effect, int sizePercent, int speedPercent, int densityPercent,
+      boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson,
+      int animSpeedPercent, String transitionStyle, String messageAnim,
+      int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
+      boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
+      boolean materialYou, boolean perfDiagEnabled, boolean perfGuardEnabled,
+      int accentColor) {
+    this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
+        nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle, messageAnim,
+        stickerSpeedPercent, folderSwitchAnim, bottomNavBounce, swipeBack,
+        pageEffectsMask, showUnreadFolder, materialYou, perfDiagEnabled,
+        perfGuardEnabled, accentColor, false);
+  }
+
+  public EffectSettings(
+      String effect, int sizePercent, int speedPercent, int densityPercent,
+      boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson,
+      int animSpeedPercent, String transitionStyle, String messageAnim,
+      int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
+      boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
+      boolean materialYou, boolean perfDiagEnabled, boolean perfGuardEnabled,
+      int accentColor, boolean amoled) {
+    this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
+        nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle, messageAnim,
+        stickerSpeedPercent, folderSwitchAnim, bottomNavBounce, swipeBack,
+        pageEffectsMask, showUnreadFolder, materialYou, perfDiagEnabled,
+        perfGuardEnabled, accentColor, amoled,
+        440, 85, 300, 20, 50, 55, 35, 800, 250, 50,
+        26, 50, 50, 50, 50, LIST_SCROLL_NONE, 50, false, 100,
+        BANNER_SLIDE, 1800, LOADING_DOTS, false, 50, 50, 50,
+        16, 15, 100, 100, 0, 60, 100, 50, true, 30, 40);
+  }
+
+  /** 1.5.1 signature; scroll physics defaults apply. */
+  public EffectSettings(
+      String effect, int sizePercent, int speedPercent, int densityPercent,
+      boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson,
+      int animSpeedPercent, String transitionStyle, String messageAnim,
+      int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
+      boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
+      boolean materialYou, boolean perfDiagEnabled, boolean perfGuardEnabled,
+      int accentColor, boolean amoled,
+      int springStiffness, int springDampingPercent, int transitionDurationMs,
+      int parallaxPercent, int transitionDepthPercent, int rubberBandPercent,
+      int swipeThresholdPercent, int swipeFlingDp, int swipeProjectionMs,
+      int edgeShadowPercent, int staggerMs, int pressDepthPercent,
+      int switchPopPercent, int segmentElasticPercent, int indicatorRubberPercent,
+      String listScrollEffect, int listScrollStrength, boolean shimmerEnabled,
+      int shimmerSpeedPercent, String bannerStyle, int bannerHoldMs,
+      String loadingStyle, boolean heroMorphEnabled, int heroMorphPercent,
+      int messageBouncePercent, int navBouncePercent, int folderSlideDp,
+      int folderFadePercent, int particleSwayPercent, int particleSpinPercent,
+      int particleWindPercent) {
+    this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
+        nativeMergeEnabled, categoriesJson, animSpeedPercent, transitionStyle,
+        messageAnim, stickerSpeedPercent, folderSwitchAnim, bottomNavBounce,
+        swipeBack, pageEffectsMask, showUnreadFolder, materialYou,
+        perfDiagEnabled, perfGuardEnabled, accentColor, amoled,
+        springStiffness, springDampingPercent, transitionDurationMs, parallaxPercent,
+        transitionDepthPercent, rubberBandPercent, swipeThresholdPercent, swipeFlingDp,
+        swipeProjectionMs, edgeShadowPercent, staggerMs, pressDepthPercent,
+        switchPopPercent, segmentElasticPercent, indicatorRubberPercent,
+        listScrollEffect, listScrollStrength, shimmerEnabled, shimmerSpeedPercent,
+        bannerStyle, bannerHoldMs, loadingStyle, heroMorphEnabled, heroMorphPercent,
+        messageBouncePercent, navBouncePercent, folderSlideDp, folderFadePercent,
+        particleSwayPercent, particleSpinPercent, particleWindPercent,
+        60, 100, 50, true, 30, 40);
+  }
+
+  public EffectSettings(
+      String effect, int sizePercent, int speedPercent, int densityPercent,
+      boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson,
+      int animSpeedPercent, String transitionStyle, String messageAnim,
+      int stickerSpeedPercent, boolean folderSwitchAnim, boolean bottomNavBounce,
+      boolean swipeBack, int pageEffectsMask, boolean showUnreadFolder,
+      boolean materialYou, boolean perfDiagEnabled, boolean perfGuardEnabled,
+      int accentColor, boolean amoled,
+      int springStiffness, int springDampingPercent, int transitionDurationMs,
+      int parallaxPercent, int transitionDepthPercent, int rubberBandPercent,
+      int swipeThresholdPercent, int swipeFlingDp, int swipeProjectionMs,
+      int edgeShadowPercent, int staggerMs, int pressDepthPercent,
+      int switchPopPercent, int segmentElasticPercent, int indicatorRubberPercent,
+      String listScrollEffect, int listScrollStrength, boolean shimmerEnabled,
+      int shimmerSpeedPercent, String bannerStyle, int bannerHoldMs,
+      String loadingStyle, boolean heroMorphEnabled, int heroMorphPercent,
+      int messageBouncePercent, int navBouncePercent, int folderSlideDp,
+      int folderFadePercent, int particleSwayPercent, int particleSpinPercent,
+      int particleWindPercent, int scrollSmoothPercent, int scrollFrictionPercent,
+      int scrollOverscrollPercent, boolean scrollFrameGuard,
+      int clickZoomStartPercent, int clickZoomDimPercent) {
     String normalizedEffect = normalizeEffect(effect);
     this.effect = normalizedEffect != null ? normalizedEffect : EFFECT_SAKURA;
     this.sizePercent = clamp(sizePercent, MIN_SIZE, MAX_SIZE);
@@ -332,8 +623,7 @@ public final class EffectSettings {
         categoriesJson != null && categoriesJson.length() <= MAX_CATEGORIES_JSON_CHARS
             ? categoriesJson : null;
     this.animSpeedPercent = clamp(animSpeedPercent, MIN_ANIM_SPEED, MAX_ANIM_SPEED);
-    this.transitionStyle = isKnownTransition(transitionStyle) ? transitionStyle
-        : TRANSITION_DEFAULT;
+    this.transitionStyle = normalizeTransition(transitionStyle);
     this.messageAnim = isKnownMessageAnim(messageAnim) ? messageAnim : MESSAGE_DEFAULT;
     this.stickerSpeedPercent =
         clamp(stickerSpeedPercent, MIN_STICKER_SPEED, MAX_STICKER_SPEED);
@@ -343,31 +633,67 @@ public final class EffectSettings {
     this.pageEffectsMask = pageEffectsMask & PAGE_MASK_ALL;
     this.globalEffect = this.pageEffectsMask == PAGE_MASK_ALL;
     this.showUnreadFolder = showUnreadFolder;
-    this.translateEnabled = translateEnabled;
-    this.translateIncomingTarget =
-        isKnownTarget(translateIncomingTarget) ? translateIncomingTarget : TARGET_ZH_TW;
-    this.translateOutgoingTarget =
-        isKnownTarget(translateOutgoingTarget) ? translateOutgoingTarget : TARGET_EN;
-    this.translateEngine = ENGINE_LLM.equals(translateEngine) ? ENGINE_LLM : ENGINE_GOOGLE;
-    this.llmEndpoint = capped(llmEndpoint, MAX_LLM_ENDPOINT_CHARS);
-    this.llmModel = capped(llmModel, MAX_LLM_MODEL_CHARS);
-    this.llmApiKey = capped(llmApiKey, MAX_LLM_API_KEY_CHARS);
     this.materialYou = materialYou;
+    this.perfDiagEnabled = perfDiagEnabled;
+    this.perfGuardEnabled = perfGuardEnabled;
+    this.accentColor = accentColor;
+    this.amoled = amoled;
+    // New 1.5.1 (flash/jank fix on the 1.5.0 base): the abandoned
+    // 1.5.1-1.5.3 fine-tuning values are ignored wherever they were stored
+    // (prefs, provider, broadcast, backup). Every tuning field is pinned to
+    // its 1.5.0 default, list-scroll/shimmer/hero effects are off, so no
+    // stored value can reintroduce the complex behaviour or its jank.
+    this.springStiffness = 440;
+    this.springDampingPercent = 85;
+    this.transitionDurationMs = 300;
+    this.parallaxPercent = 20;
+    this.transitionDepthPercent = 50;
+    this.rubberBandPercent = 55;
+    this.swipeThresholdPercent = 35;
+    this.swipeFlingDp = 800;
+    this.swipeProjectionMs = 250;
+    this.edgeShadowPercent = 50;
+    this.staggerMs = 26;
+    this.pressDepthPercent = 50;
+    this.switchPopPercent = 50;
+    this.segmentElasticPercent = 50;
+    this.indicatorRubberPercent = 50;
+    this.listScrollEffect = LIST_SCROLL_NONE;
+    this.listScrollStrength = 50;
+    this.shimmerEnabled = false;
+    this.shimmerSpeedPercent = 100;
+    this.bannerStyle = BANNER_SLIDE;
+    this.bannerHoldMs = 1800;
+    this.loadingStyle = LOADING_DOTS;
+    this.heroMorphEnabled = false;
+    this.heroMorphPercent = 50;
+    this.messageBouncePercent = 50;
+    this.navBouncePercent = 50;
+    this.folderSlideDp = 16;
+    this.folderFadePercent = 15;
+    this.particleSwayPercent = 100;
+    this.particleSpinPercent = 100;
+    this.particleWindPercent = 0;
+    this.scrollSmoothPercent = 60;
+    this.scrollFrictionPercent = 100;
+    this.scrollOverscrollPercent = 50;
+    this.scrollFrameGuard = true;
+    this.clickZoomStartPercent = 30;
+    this.clickZoomDimPercent = 40;
+  }
+
+  /** Spring response (seconds) from stiffness: omega = sqrt(k). */
+  public float springResponse() {
+    return (float) (2.0 * Math.PI / Math.sqrt(springStiffness));
+  }
+  public float springDamping() {
+    return springDampingPercent / 100f;
   }
 
   public boolean pageEnabled(int page) {
     return page >= 0 && page < PAGE_COUNT && (pageEffectsMask & (1 << page)) != 0;
   }
 
-  public static boolean isKnownTarget(String target) {
-    return TARGET_EN.equals(target) || TARGET_ZH_TW.equals(target) || TARGET_JA.equals(target);
-  }
-
-  public static String targetLabel(String target) {
-    if (TARGET_ZH_TW.equals(target)) return "繁體中文";
-    if (TARGET_JA.equals(target)) return "日本語";
-    return "English";
-  }
 
   /** Copy with the categories config attached (settings app side, before transport). */
   public EffectSettings withCategoriesJson(String json) {
@@ -377,47 +703,20 @@ public final class EffectSettings {
         animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
         folderSwitchAnim, bottomNavBounce, swipeBack,
         pageEffectsMask, showUnreadFolder,
-        translateEnabled, translateIncomingTarget, translateOutgoingTarget,
-        translateEngine, llmEndpoint, llmModel,
-        llmApiKey, materialYou);
-  }
-
-  /**
-   * Copy with a different LLM endpoint/model. Used by the broadcast-fallback
-   * path in LINE, which must not accept an endpoint from an unauthenticated
-   * broadcast (any app can send one; a spoofed endpoint would receive the
-   * user's message text on the next explicit translate tap). The endpoint
-   * only ever comes from the caller-checked provider or the cache it filled.
-   */
-  public EffectSettings withLlmEndpointModel(String endpoint, String model) {
-    return new EffectSettings(
-        effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
-        nativeMergeEnabled, categoriesJson,
-        animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
-        folderSwitchAnim, bottomNavBounce, swipeBack,
-        pageEffectsMask, showUnreadFolder,
-        translateEnabled, translateIncomingTarget, translateOutgoingTarget,
-        translateEngine, endpoint, model,
-        llmApiKey, materialYou);
-  }
-
-  public EffectSettings withLlmApiKey(String key) {
-    return new EffectSettings(
-        effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
-        nativeMergeEnabled, categoriesJson,
-        animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
-        folderSwitchAnim, bottomNavBounce, swipeBack,
-        pageEffectsMask, showUnreadFolder,
-        translateEnabled, translateIncomingTarget, translateOutgoingTarget,
-        translateEngine, llmEndpoint, llmModel,
-        key, materialYou);
+        materialYou, perfDiagEnabled, perfGuardEnabled, accentColor, amoled,
+        springStiffness, springDampingPercent, transitionDurationMs, parallaxPercent,
+        transitionDepthPercent, rubberBandPercent, swipeThresholdPercent, swipeFlingDp,
+        swipeProjectionMs, edgeShadowPercent, staggerMs, pressDepthPercent,
+        switchPopPercent, segmentElasticPercent, indicatorRubberPercent,
+        listScrollEffect, listScrollStrength, shimmerEnabled, shimmerSpeedPercent,
+        bannerStyle, bannerHoldMs, loadingStyle, heroMorphEnabled, heroMorphPercent,
+        messageBouncePercent, navBouncePercent, folderSlideDp, folderFadePercent,
+        particleSwayPercent, particleSpinPercent, particleWindPercent,
+        scrollSmoothPercent, scrollFrictionPercent, scrollOverscrollPercent,
+        scrollFrameGuard, clickZoomStartPercent, clickZoomDimPercent);
   }
 
   public static EffectSettings defaults() {
-    // translateEnabled defaults ON (constructor chain), deliberately: the
-    // toggle only shows the 🌐 button/chip. Message text is sent nowhere
-    // until the user explicitly taps one of them (see Translate); there is
-    // no auto-translate path. Turning the toggle off removes both.
     return new EffectSettings(EFFECT_SAKURA, 100, 100, 100);
   }
 
@@ -465,13 +764,48 @@ public final class EffectSettings {
         && swipeBack == other.swipeBack
         && pageEffectsMask == other.pageEffectsMask
         && showUnreadFolder == other.showUnreadFolder
-        && translateEnabled == other.translateEnabled
-        && translateIncomingTarget.equals(other.translateIncomingTarget)
-        && translateOutgoingTarget.equals(other.translateOutgoingTarget)
-        && translateEngine.equals(other.translateEngine)
-        && llmEndpoint.equals(other.llmEndpoint)
-        && llmModel.equals(other.llmModel)
-        && materialYou == other.materialYou;
+        && materialYou == other.materialYou
+        && perfDiagEnabled == other.perfDiagEnabled
+        && perfGuardEnabled == other.perfGuardEnabled
+        && accentColor == other.accentColor
+        && amoled == other.amoled
+        && springStiffness == other.springStiffness
+        && springDampingPercent == other.springDampingPercent
+        && transitionDurationMs == other.transitionDurationMs
+        && parallaxPercent == other.parallaxPercent
+        && transitionDepthPercent == other.transitionDepthPercent
+        && rubberBandPercent == other.rubberBandPercent
+        && swipeThresholdPercent == other.swipeThresholdPercent
+        && swipeFlingDp == other.swipeFlingDp
+        && swipeProjectionMs == other.swipeProjectionMs
+        && edgeShadowPercent == other.edgeShadowPercent
+        && staggerMs == other.staggerMs
+        && pressDepthPercent == other.pressDepthPercent
+        && switchPopPercent == other.switchPopPercent
+        && segmentElasticPercent == other.segmentElasticPercent
+        && indicatorRubberPercent == other.indicatorRubberPercent
+        && listScrollEffect.equals(other.listScrollEffect)
+        && listScrollStrength == other.listScrollStrength
+        && shimmerEnabled == other.shimmerEnabled
+        && shimmerSpeedPercent == other.shimmerSpeedPercent
+        && bannerStyle.equals(other.bannerStyle)
+        && bannerHoldMs == other.bannerHoldMs
+        && loadingStyle.equals(other.loadingStyle)
+        && heroMorphEnabled == other.heroMorphEnabled
+        && heroMorphPercent == other.heroMorphPercent
+        && messageBouncePercent == other.messageBouncePercent
+        && navBouncePercent == other.navBouncePercent
+        && folderSlideDp == other.folderSlideDp
+        && folderFadePercent == other.folderFadePercent
+        && particleSwayPercent == other.particleSwayPercent
+        && particleSpinPercent == other.particleSpinPercent
+        && particleWindPercent == other.particleWindPercent
+        && scrollSmoothPercent == other.scrollSmoothPercent
+        && scrollFrictionPercent == other.scrollFrictionPercent
+        && scrollOverscrollPercent == other.scrollOverscrollPercent
+        && scrollFrameGuard == other.scrollFrameGuard
+        && clickZoomStartPercent == other.clickZoomStartPercent
+        && clickZoomDimPercent == other.clickZoomDimPercent;
   }
 
   public static boolean isKnownEffect(String effect) {
@@ -479,10 +813,12 @@ public final class EffectSettings {
   }
 
   public static boolean isKnownTransition(String style) {
-    return TRANSITION_DEFAULT.equals(style)
-        || TRANSITION_IOS_PUSH.equals(style)
-        || TRANSITION_IOS_ZOOM.equals(style)
-        || TRANSITION_NONE.equals(style);
+    if (style == null) return false;
+    if (TRANSITION_IOS_ZOOM.equals(style)) return true;
+    for (String value : TRANSITION_VALUES) {
+      if (value.equals(style)) return true;
+    }
+    return false;
   }
 
   public static boolean isKnownMessageAnim(String anim) {
@@ -498,8 +834,49 @@ public final class EffectSettings {
         || TRANSITION_IOS_ZOOM.equals(transitionStyle);
   }
 
-  public static EffectSettings fromPreferences(SharedPreferences prefs) {
+  // 1.5.1 tuning tail shared by prefs/bundle/provider readers. Missing
+  // keys/columns (old app, old backup) fall back to the 1.5.0 defaults.
+  private interface TuningReader {
+    int getInt(String key, int fallback);
+    boolean getBool(String key, boolean fallback);
+    String getString(String key, String fallback);
+  }
+
+  private static EffectSettings withTuning(EffectSettings base, TuningReader r) {
     return new EffectSettings(
+        base.effect, base.sizePercent, base.speedPercent, base.densityPercent,
+        base.categoriesEnabled, base.nativeMergeEnabled, base.categoriesJson,
+        base.animSpeedPercent, base.transitionStyle, base.messageAnim,
+        base.stickerSpeedPercent, base.folderSwitchAnim, base.bottomNavBounce,
+        base.swipeBack, base.pageEffectsMask, base.showUnreadFolder,
+        base.materialYou, base.perfDiagEnabled, base.perfGuardEnabled,
+        base.accentColor, base.amoled,
+        r.getInt(KEY_SPRING_STIFFNESS, 440), r.getInt(KEY_SPRING_DAMPING, 85),
+        r.getInt(KEY_TRANSITION_MS, 300), r.getInt(KEY_PARALLAX, 20),
+        r.getInt(KEY_TRANSITION_DEPTH, 50), r.getInt(KEY_RUBBER_BAND, 55),
+        r.getInt(KEY_SWIPE_THRESHOLD, 35), r.getInt(KEY_SWIPE_FLING, 800),
+        r.getInt(KEY_SWIPE_PROJECTION, 250), r.getInt(KEY_EDGE_SHADOW, 50),
+        r.getInt(KEY_STAGGER_MS, 26), r.getInt(KEY_PRESS_DEPTH, 50),
+        r.getInt(KEY_SWITCH_POP, 50), r.getInt(KEY_SEGMENT_ELASTIC, 50),
+        r.getInt(KEY_INDICATOR_RUBBER, 50),
+        r.getString(KEY_LIST_SCROLL, LIST_SCROLL_NONE),
+        r.getInt(KEY_LIST_SCROLL_STRENGTH, 50),
+        r.getBool(KEY_SHIMMER, false), r.getInt(KEY_SHIMMER_SPEED, 100),
+        r.getString(KEY_BANNER_STYLE, BANNER_SLIDE),
+        r.getInt(KEY_BANNER_HOLD_MS, 1800),
+        r.getString(KEY_LOADING_STYLE, LOADING_DOTS),
+        r.getBool(KEY_HERO_MORPH, false), r.getInt(KEY_HERO_MORPH_PERCENT, 50),
+        r.getInt(KEY_MESSAGE_BOUNCE, 50), r.getInt(KEY_NAV_BOUNCE, 50),
+        r.getInt(KEY_FOLDER_SLIDE_DP, 16), r.getInt(KEY_FOLDER_FADE, 15),
+        r.getInt(KEY_PARTICLE_SWAY, 100), r.getInt(KEY_PARTICLE_SPIN, 100),
+        r.getInt(KEY_PARTICLE_WIND, 0),
+        r.getInt(KEY_SCROLL_SMOOTH, 60), r.getInt(KEY_SCROLL_FRICTION, 100),
+        r.getInt(KEY_SCROLL_OVERSCROLL, 50), r.getBool(KEY_SCROLL_FRAME_GUARD, true),
+        r.getInt(KEY_CLICK_ZOOM_START, 30), r.getInt(KEY_CLICK_ZOOM_DIM, 40));
+  }
+
+  public static EffectSettings fromPreferences(SharedPreferences prefs) {
+    return withTuning(new EffectSettings(
         prefs.getString(KEY_EFFECT, EFFECT_SAKURA),
         prefs.getInt(KEY_SIZE, 100),
         prefs.getInt(KEY_SPEED, 100),
@@ -519,14 +896,16 @@ public final class EffectSettings {
         pageMaskFrom(prefs.contains(KEY_PAGE_EFFECTS),
             prefs.getInt(KEY_PAGE_EFFECTS, 0), prefs.getBoolean(KEY_GLOBAL_EFFECT, false)),
         prefs.getBoolean(KEY_SHOW_UNREAD_FOLDER, true),
-        prefs.getBoolean(KEY_TRANSLATE_ENABLED, true),
-        prefs.getString(KEY_TRANSLATE_INCOMING_TARGET, TARGET_ZH_TW),
-        prefs.getString(KEY_TRANSLATE_OUTGOING_TARGET,
-            prefs.getString(KEY_TRANSLATE_TARGET, TARGET_EN)),
-        prefs.getString(KEY_TRANSLATE_ENGINE, ENGINE_GOOGLE),
-        prefs.getString(KEY_LLM_ENDPOINT, ""),
-        prefs.getString(KEY_LLM_MODEL, ""),
-        "", prefs.getBoolean(KEY_MATERIAL_YOU, false));
+        // 1.3.0: legacy translation/LLM preference keys are ignored.
+        prefs.getBoolean(KEY_MATERIAL_YOU, false),
+        prefs.getBoolean(KEY_PERF_DIAG, true),
+        prefs.getBoolean(KEY_PERF_GUARD, true),
+        prefs.getInt(KEY_ACCENT_COLOR, 0),
+        prefs.getBoolean(KEY_AMOLED, false)), new TuningReader() {
+      public int getInt(String k, int f) { return prefs.getInt(k, f); }
+      public boolean getBool(String k, boolean f) { return prefs.getBoolean(k, f); }
+      public String getString(String k, String f) { return prefs.getString(k, f); }
+    });
   }
 
   /** Migration: pre-0.8.1 global on -> every page on; global off -> chat room only. */
@@ -555,15 +934,48 @@ public final class EffectSettings {
         .putBoolean(KEY_GLOBAL_EFFECT, globalEffect)
         .putBoolean(KEY_SHOW_UNREAD_FOLDER, showUnreadFolder)
         .putInt(KEY_PAGE_EFFECTS, pageEffectsMask)
-        .putBoolean(KEY_TRANSLATE_ENABLED, translateEnabled)
-        .putString(KEY_TRANSLATE_TARGET, translateOutgoingTarget)
-        .putString(KEY_TRANSLATE_INCOMING_TARGET, translateIncomingTarget)
-        .putString(KEY_TRANSLATE_OUTGOING_TARGET, translateOutgoingTarget)
-        .putString(KEY_TRANSLATE_ENGINE, translateEngine)
-        .putString(KEY_LLM_ENDPOINT, llmEndpoint)
-        .putString(KEY_LLM_MODEL, llmModel)
         .putBoolean(KEY_MATERIAL_YOU, materialYou)
-        // llmApiKey deliberately not persisted here: this cache also lives inside LINE.
+        .putBoolean(KEY_PERF_DIAG, perfDiagEnabled)
+        .putBoolean(KEY_PERF_GUARD, perfGuardEnabled)
+        .putInt(KEY_ACCENT_COLOR, accentColor)
+        .putBoolean(KEY_AMOLED, amoled)
+        .putInt(KEY_SPRING_STIFFNESS, springStiffness)
+        .putInt(KEY_SPRING_DAMPING, springDampingPercent)
+        .putInt(KEY_TRANSITION_MS, transitionDurationMs)
+        .putInt(KEY_PARALLAX, parallaxPercent)
+        .putInt(KEY_TRANSITION_DEPTH, transitionDepthPercent)
+        .putInt(KEY_RUBBER_BAND, rubberBandPercent)
+        .putInt(KEY_SWIPE_THRESHOLD, swipeThresholdPercent)
+        .putInt(KEY_SWIPE_FLING, swipeFlingDp)
+        .putInt(KEY_SWIPE_PROJECTION, swipeProjectionMs)
+        .putInt(KEY_EDGE_SHADOW, edgeShadowPercent)
+        .putInt(KEY_STAGGER_MS, staggerMs)
+        .putInt(KEY_PRESS_DEPTH, pressDepthPercent)
+        .putInt(KEY_SWITCH_POP, switchPopPercent)
+        .putInt(KEY_SEGMENT_ELASTIC, segmentElasticPercent)
+        .putInt(KEY_INDICATOR_RUBBER, indicatorRubberPercent)
+        .putString(KEY_LIST_SCROLL, listScrollEffect)
+        .putInt(KEY_LIST_SCROLL_STRENGTH, listScrollStrength)
+        .putBoolean(KEY_SHIMMER, shimmerEnabled)
+        .putInt(KEY_SHIMMER_SPEED, shimmerSpeedPercent)
+        .putString(KEY_BANNER_STYLE, bannerStyle)
+        .putInt(KEY_BANNER_HOLD_MS, bannerHoldMs)
+        .putString(KEY_LOADING_STYLE, loadingStyle)
+        .putBoolean(KEY_HERO_MORPH, heroMorphEnabled)
+        .putInt(KEY_HERO_MORPH_PERCENT, heroMorphPercent)
+        .putInt(KEY_MESSAGE_BOUNCE, messageBouncePercent)
+        .putInt(KEY_NAV_BOUNCE, navBouncePercent)
+        .putInt(KEY_FOLDER_SLIDE_DP, folderSlideDp)
+        .putInt(KEY_FOLDER_FADE, folderFadePercent)
+        .putInt(KEY_PARTICLE_SWAY, particleSwayPercent)
+        .putInt(KEY_PARTICLE_SPIN, particleSpinPercent)
+        .putInt(KEY_PARTICLE_WIND, particleWindPercent)
+        .putInt(KEY_SCROLL_SMOOTH, scrollSmoothPercent)
+        .putInt(KEY_SCROLL_FRICTION, scrollFrictionPercent)
+        .putInt(KEY_SCROLL_OVERSCROLL, scrollOverscrollPercent)
+        .putBoolean(KEY_SCROLL_FRAME_GUARD, scrollFrameGuard)
+        .putInt(KEY_CLICK_ZOOM_START, clickZoomStartPercent)
+        .putInt(KEY_CLICK_ZOOM_DIM, clickZoomDimPercent)
         .apply();
   }
 
@@ -595,22 +1007,55 @@ public final class EffectSettings {
     bundle.putBoolean(KEY_GLOBAL_EFFECT, globalEffect);
     bundle.putBoolean(KEY_SHOW_UNREAD_FOLDER, showUnreadFolder);
     bundle.putInt(KEY_PAGE_EFFECTS, pageEffectsMask);
-    bundle.putBoolean(KEY_TRANSLATE_ENABLED, translateEnabled);
-    bundle.putString(KEY_TRANSLATE_TARGET, translateOutgoingTarget);
-    bundle.putString(KEY_TRANSLATE_INCOMING_TARGET, translateIncomingTarget);
-    bundle.putString(KEY_TRANSLATE_OUTGOING_TARGET, translateOutgoingTarget);
-    bundle.putString(KEY_TRANSLATE_ENGINE, translateEngine);
-    bundle.putString(KEY_LLM_ENDPOINT, llmEndpoint);
-    bundle.putString(KEY_LLM_MODEL, llmModel);
-    bundle.putString(KEY_LLM_API_KEY, llmApiKey);
     bundle.putBoolean(KEY_MATERIAL_YOU, materialYou);
+    bundle.putBoolean(KEY_PERF_DIAG, perfDiagEnabled);
+    bundle.putBoolean(KEY_PERF_GUARD, perfGuardEnabled);
+    bundle.putInt(KEY_ACCENT_COLOR, accentColor);
+    bundle.putBoolean(KEY_AMOLED, amoled);
+    bundle.putInt(KEY_SPRING_STIFFNESS, springStiffness);
+    bundle.putInt(KEY_SPRING_DAMPING, springDampingPercent);
+    bundle.putInt(KEY_TRANSITION_MS, transitionDurationMs);
+    bundle.putInt(KEY_PARALLAX, parallaxPercent);
+    bundle.putInt(KEY_TRANSITION_DEPTH, transitionDepthPercent);
+    bundle.putInt(KEY_RUBBER_BAND, rubberBandPercent);
+    bundle.putInt(KEY_SWIPE_THRESHOLD, swipeThresholdPercent);
+    bundle.putInt(KEY_SWIPE_FLING, swipeFlingDp);
+    bundle.putInt(KEY_SWIPE_PROJECTION, swipeProjectionMs);
+    bundle.putInt(KEY_EDGE_SHADOW, edgeShadowPercent);
+    bundle.putInt(KEY_STAGGER_MS, staggerMs);
+    bundle.putInt(KEY_PRESS_DEPTH, pressDepthPercent);
+    bundle.putInt(KEY_SWITCH_POP, switchPopPercent);
+    bundle.putInt(KEY_SEGMENT_ELASTIC, segmentElasticPercent);
+    bundle.putInt(KEY_INDICATOR_RUBBER, indicatorRubberPercent);
+    bundle.putString(KEY_LIST_SCROLL, listScrollEffect);
+    bundle.putInt(KEY_LIST_SCROLL_STRENGTH, listScrollStrength);
+    bundle.putBoolean(KEY_SHIMMER, shimmerEnabled);
+    bundle.putInt(KEY_SHIMMER_SPEED, shimmerSpeedPercent);
+    bundle.putString(KEY_BANNER_STYLE, bannerStyle);
+    bundle.putInt(KEY_BANNER_HOLD_MS, bannerHoldMs);
+    bundle.putString(KEY_LOADING_STYLE, loadingStyle);
+    bundle.putBoolean(KEY_HERO_MORPH, heroMorphEnabled);
+    bundle.putInt(KEY_HERO_MORPH_PERCENT, heroMorphPercent);
+    bundle.putInt(KEY_MESSAGE_BOUNCE, messageBouncePercent);
+    bundle.putInt(KEY_NAV_BOUNCE, navBouncePercent);
+    bundle.putInt(KEY_FOLDER_SLIDE_DP, folderSlideDp);
+    bundle.putInt(KEY_FOLDER_FADE, folderFadePercent);
+    bundle.putInt(KEY_PARTICLE_SWAY, particleSwayPercent);
+    bundle.putInt(KEY_PARTICLE_SPIN, particleSpinPercent);
+    bundle.putInt(KEY_PARTICLE_WIND, particleWindPercent);
+    bundle.putInt(KEY_SCROLL_SMOOTH, scrollSmoothPercent);
+    bundle.putInt(KEY_SCROLL_FRICTION, scrollFrictionPercent);
+    bundle.putInt(KEY_SCROLL_OVERSCROLL, scrollOverscrollPercent);
+    bundle.putBoolean(KEY_SCROLL_FRAME_GUARD, scrollFrameGuard);
+    bundle.putInt(KEY_CLICK_ZOOM_START, clickZoomStartPercent);
+    bundle.putInt(KEY_CLICK_ZOOM_DIM, clickZoomDimPercent);
     return bundle;
   }
 
   public static EffectSettings fromBundle(Bundle bundle) {
     // A legit settings bundle has ~26 keys; reject absurd payloads outright.
-    if (bundle == null || bundle.size() > 64 || !bundle.containsKey(KEY_EFFECT)) return null;
-    return new EffectSettings(
+    if (bundle == null || bundle.size() > 128 || !bundle.containsKey(KEY_EFFECT)) return null;
+    return withTuning(new EffectSettings(
         bundle.getString(KEY_EFFECT, EFFECT_SAKURA),
         bundle.getInt(KEY_SIZE, 100),
         bundle.getInt(KEY_SPEED, 100),
@@ -630,15 +1075,16 @@ public final class EffectSettings {
         pageMaskFrom(bundle.containsKey(KEY_PAGE_EFFECTS),
             bundle.getInt(KEY_PAGE_EFFECTS, 0), bundle.getBoolean(KEY_GLOBAL_EFFECT, false)),
         bundle.getBoolean(KEY_SHOW_UNREAD_FOLDER, true),
-        bundle.getBoolean(KEY_TRANSLATE_ENABLED, true),
-        bundle.getString(KEY_TRANSLATE_INCOMING_TARGET, TARGET_ZH_TW),
-        bundle.getString(KEY_TRANSLATE_OUTGOING_TARGET,
-            bundle.getString(KEY_TRANSLATE_TARGET, TARGET_EN)),
-        bundle.getString(KEY_TRANSLATE_ENGINE, ENGINE_GOOGLE),
-        bundle.getString(KEY_LLM_ENDPOINT, ""),
-        bundle.getString(KEY_LLM_MODEL, ""),
-        bundle.getString(KEY_LLM_API_KEY, ""),
-        bundle.getBoolean(KEY_MATERIAL_YOU, false));
+        // Legacy translation/LLM bundle keys from older builds are ignored.
+        bundle.getBoolean(KEY_MATERIAL_YOU, false),
+        bundle.getBoolean(KEY_PERF_DIAG, true),
+        bundle.getBoolean(KEY_PERF_GUARD, true),
+        bundle.getInt(KEY_ACCENT_COLOR, 0),
+        bundle.getBoolean(KEY_AMOLED, false)), new TuningReader() {
+      public int getInt(String k, int f) { return bundle.getInt(k, f); }
+      public boolean getBool(String k, boolean f) { return bundle.getBoolean(k, f); }
+      public String getString(String k, String f) { return bundle.getString(k, f); }
+    });
   }
 
   /**
@@ -666,16 +1112,13 @@ public final class EffectSettings {
       int globalEffectIndex = cursor.getColumnIndex(KEY_GLOBAL_EFFECT);
       int showUnreadIndex = cursor.getColumnIndex(KEY_SHOW_UNREAD_FOLDER);
       int pageEffectsIndex = cursor.getColumnIndex(KEY_PAGE_EFFECTS);
-      int translateEnabledIndex = cursor.getColumnIndex(KEY_TRANSLATE_ENABLED);
-      int translateTargetIndex = cursor.getColumnIndex(KEY_TRANSLATE_TARGET);
-      int translateIncomingIndex = cursor.getColumnIndex(KEY_TRANSLATE_INCOMING_TARGET);
-      int translateOutgoingIndex = cursor.getColumnIndex(KEY_TRANSLATE_OUTGOING_TARGET);
-      int translateEngineIndex = cursor.getColumnIndex(KEY_TRANSLATE_ENGINE);
-      int llmEndpointIndex = cursor.getColumnIndex(KEY_LLM_ENDPOINT);
-      int llmModelIndex = cursor.getColumnIndex(KEY_LLM_MODEL);
-      int llmApiKeyIndex = cursor.getColumnIndex(KEY_LLM_API_KEY);
       int materialYouIndex = cursor.getColumnIndex(KEY_MATERIAL_YOU);
-      return new EffectSettings(
+      int perfDiagIndex = cursor.getColumnIndex(KEY_PERF_DIAG);
+      int perfGuardIndex = cursor.getColumnIndex(KEY_PERF_GUARD);
+      int accentIndex = cursor.getColumnIndex(KEY_ACCENT_COLOR);
+      int amoledIndex = cursor.getColumnIndex(KEY_AMOLED);
+      final Cursor c = cursor;
+      return withTuning(new EffectSettings(
           cursor.getString(cursor.getColumnIndexOrThrow(KEY_EFFECT)),
           cursor.getInt(cursor.getColumnIndexOrThrow(KEY_SIZE)),
           cursor.getInt(cursor.getColumnIndexOrThrow(KEY_SPEED)),
@@ -697,15 +1140,26 @@ public final class EffectSettings {
               pageEffectsIndex < 0 ? 0 : cursor.getInt(pageEffectsIndex),
               globalEffectIndex >= 0 && cursor.getInt(globalEffectIndex) != 0),
           showUnreadIndex < 0 || cursor.getInt(showUnreadIndex) != 0,
-          translateEnabledIndex < 0 || cursor.getInt(translateEnabledIndex) != 0,
-          translateIncomingIndex < 0 ? TARGET_ZH_TW : cursor.getString(translateIncomingIndex),
-          translateOutgoingIndex >= 0 ? cursor.getString(translateOutgoingIndex)
-              : translateTargetIndex < 0 ? TARGET_EN : cursor.getString(translateTargetIndex),
-          translateEngineIndex < 0 ? ENGINE_GOOGLE : cursor.getString(translateEngineIndex),
-          llmEndpointIndex < 0 ? "" : cursor.getString(llmEndpointIndex),
-          llmModelIndex < 0 ? "" : cursor.getString(llmModelIndex),
-          llmApiKeyIndex < 0 ? "" : cursor.getString(llmApiKeyIndex),
-          materialYouIndex >= 0 && cursor.getInt(materialYouIndex) != 0);
+          // Legacy translation/LLM provider columns are ignored if present.
+          materialYouIndex >= 0 && cursor.getInt(materialYouIndex) != 0,
+          perfDiagIndex < 0 || cursor.getInt(perfDiagIndex) != 0,
+          perfGuardIndex < 0 || cursor.getInt(perfGuardIndex) != 0,
+          accentIndex < 0 ? 0 : cursor.getInt(accentIndex),
+          amoledIndex >= 0 && cursor.getInt(amoledIndex) != 0), new TuningReader() {
+        public int getInt(String k, int f) {
+          int i = c.getColumnIndex(k);
+          return i < 0 ? f : c.getInt(i);
+        }
+        public boolean getBool(String k, boolean f) {
+          int i = c.getColumnIndex(k);
+          return i < 0 ? f : c.getInt(i) != 0;
+        }
+        public String getString(String k, String f) {
+          int i = c.getColumnIndex(k);
+          String v = i < 0 ? null : c.getString(i);
+          return v == null ? f : v;
+        }
+      });
     } catch (Throwable ignored) {
       return null;
     } finally {
@@ -717,10 +1171,4 @@ public final class EffectSettings {
     return Math.max(min, Math.min(max, value));
   }
 
-  /** Trimmed value, or "" when null/absurdly long (dropped, not truncated). */
-  private static String capped(String value, int maxChars) {
-    if (value == null) return "";
-    String trimmed = value.trim();
-    return trimmed.length() <= maxChars ? trimmed : "";
-  }
 }

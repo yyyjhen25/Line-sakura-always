@@ -15,7 +15,7 @@ import org.json.JSONObject;
 /**
  * Custom chat categories (0.4.0), piggybacking LINE Labs' native chat-folder row.
  *
- * <p>Categories + assignments can be edited on both sides (0.4.1): in the Sakura Always
+ * <p>Categories + assignments can be edited on both sides (0.4.1): in the Sakura
  * settings app and directly inside LINE (edit chip / long-press chip / panel edit button), so
  * the user no longer alternates between apps. Every edit stamps {@code updatedAt} +
  * {@code origin} into the config JSON; sync is last-writer-wins by timestamp. Settings-app

@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 檢查更新查詢 GitHub Releases（設定 App 本身；LINE 內翻譯用 LINE 的網路） -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 效能儀表板讀取網路類型（無此權限 ConnectivityManager 會拋 SecurityException） -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 可選：手機效能報告的 App 前景時間（需使用者在系統設定授權） -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
 
     <queries>
         <package android:name="jp.naver.line.android" />

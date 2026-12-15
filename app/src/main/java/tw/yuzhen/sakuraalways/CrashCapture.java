@@ -110,7 +110,7 @@ final class CrashCapture {
 
   private static String buildReport(Thread thread, Throwable error) {
     StringBuilder out = new StringBuilder();
-    out.append("Sakura Always 崩潰報告\n");
+    out.append("Sakura 崩潰報告\n");
     out.append("時間: ")
         .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.TAIWAN).format(new Date()))
         .append('\n');

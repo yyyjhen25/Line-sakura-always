@@ -21,7 +21,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -43,27 +42,27 @@ final class UiKit {
   private UiKit() {}
 
   // ---- type scale ----
-  static final int TEXT_DISPLAY = 30;
-  static final int TEXT_TITLE = 21;
-  static final int TEXT_HEADLINE = 16;
-  static final int TEXT_BODY = 15;
-  static final int TEXT_LABEL = 13;
+  static final int TEXT_DISPLAY = 24;
+  static final int TEXT_TITLE = 22;
+  static final int TEXT_HEADLINE = 17;
+  static final int TEXT_BODY = 17;
+  static final int TEXT_LABEL = 14;
   static final int TEXT_CAPTION = 12;
 
   // ---- shape (radius follows hierarchy, not one size for all) ----
-  static final int RADIUS_HERO = 32;
-  static final int RADIUS_CARD = 26;
-  static final int RADIUS_SUBCARD = 20;
-  static final int RADIUS_TILE = 18;
+  static final int RADIUS_HERO = 16;
+  static final int RADIUS_CARD = 12;
+  static final int RADIUS_SUBCARD = 12;
+  static final int RADIUS_TILE = 10;
 
   static int dp(Context context, float value) {
     return Math.round(value * context.getResources().getDisplayMetrics().density);
   }
 
   /**
-   * Press feedback (retained from 0.8.3): scale down on touch-down, spring
-   * back with overshoot on release. Observe-only so clicks and scrolling
-   * keep working.
+   * Press feedback (1.4.0 Motion tokens): quick scale-down, spring back on
+   * the press token (response 0.22 / damping 0.62). Observe-only so clicks
+   * and scrolling keep working.
    */
   static void pressable(View view, float pressedScale) {
     if ("press-anim".equals(view.getTag())) return;
@@ -71,13 +70,14 @@ final class UiKit {
     view.setOnTouchListener((v, event) -> {
       switch (event.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
-          v.animate().scaleX(pressedScale).scaleY(pressedScale)
-              .setDuration(90).setInterpolator(null).start();
+          float ps = Motion.pressScale(pressedScale);
+          v.animate().scaleX(ps).scaleY(ps)
+              .setDuration(Motion.PRESS_DOWN_MS).setInterpolator(Motion.snappy()).start();
           break;
         case MotionEvent.ACTION_UP:
         case MotionEvent.ACTION_CANCEL:
           v.animate().scaleX(1f).scaleY(1f)
-              .setDuration(260).setInterpolator(new OvershootInterpolator(2.4f)).start();
+              .setDuration(Motion.PRESS_UP_MS).setInterpolator(Motion.press()).start();
           break;
         default:
           break;
@@ -287,7 +287,6 @@ final class UiKit {
   static final int ICON_HOME = 1;
   static final int ICON_EFFECT = 2;
   static final int ICON_FOLDER = 3;
-  static final int ICON_TRANSLATE = 4;
   static final int ICON_MORE = 5;
   static final int ICON_CHAT = 6;
   static final int ICON_ANIMATION = 7;
@@ -301,7 +300,7 @@ final class UiKit {
   static final int ICON_LOCK = 15;
   static final int ICON_SPARKLE = 16;
   static final int ICON_MOON = 17;
-  /** Effect picker icons: ICON_EFFECT_BASE + effect id (0..10). */
+  /** Effect picker icons: ICON_EFFECT_BASE + effect id (0..12). */
   static final int ICON_EFFECT_BASE = 100;
 
   /** A single vector icon, stroked/filled in one tint colour. */
@@ -375,12 +374,6 @@ final class UiKit {
           canvas.drawPath(p, stroke);
           break;
         }
-        case ICON_TRANSLATE:
-          canvas.drawCircle(cx, cy, r * 0.94f, stroke);
-          canvas.drawOval(cx - r * 0.44f, cy - r * 0.94f,
-              cx + r * 0.44f, cy + r * 0.94f, stroke);
-          canvas.drawLine(cx - r * 0.94f, cy, cx + r * 0.94f, cy, stroke);
-          break;
         case ICON_MORE: {
           float s = r * 0.78f;
           float gap = r * 0.24f;
@@ -522,17 +515,34 @@ final class UiKit {
     }
 
     private void drawPetals(Canvas canvas, float cx, float cy, float r, int alpha) {
+      // 1.3.0: five V-notch petals (same shape as the falling effect), not ovals.
       fill.setAlpha(alpha);
       for (int i = 0; i < 5; i++) {
         canvas.save();
         canvas.rotate(i * 72f, cx, cy);
-        canvas.drawOval(cx - r * 0.34f, cy - r, cx + r * 0.34f, cy - r * 0.08f, fill);
+        canvas.translate(cx, cy);
+        canvas.scale(r * 0.52f, r * 0.52f);
+        canvas.translate(0f, -0.98f);
+        canvas.drawPath(PETAL_GLYPH, fill);
         canvas.restore();
       }
       fill.setAlpha(255);
     }
 
-    /** Picker glyphs for effect ids 0..10 (see MainActivity.EFFECT_LABELS). */
+    private static final android.graphics.Path PETAL_GLYPH = buildPetalGlyph();
+
+    private static android.graphics.Path buildPetalGlyph() {
+      android.graphics.Path path = new android.graphics.Path();
+      path.moveTo(0f, -0.60f);
+      path.cubicTo(-0.16f, -0.92f, -0.58f, -0.90f, -0.68f, -0.46f);
+      path.cubicTo(-0.78f, 0.02f, -0.46f, 0.60f, 0f, 0.98f);
+      path.cubicTo(0.46f, 0.60f, 0.78f, 0.02f, 0.68f, -0.46f);
+      path.cubicTo(0.58f, -0.90f, 0.16f, -0.92f, 0f, -0.60f);
+      path.close();
+      return path;
+    }
+
+    /** Picker glyphs for effect ids 0..12 (see MainActivity.EFFECT_LABELS). */
     private void drawEffect(Canvas canvas, int id, float cx, float cy, float r) {
       switch (id) {
         case 0: // sakura
@@ -636,6 +646,32 @@ final class UiKit {
           canvas.drawLine(cx, cy + r * 0.55f, cx, cy + r, stroke);
           break;
         }
+        case 11: // meteor: head + diagonal tail
+          stroke.setStrokeWidth(Math.max(1.3f, r * 0.14f));
+          canvas.drawLine(cx + r * 0.95f, cy - r * 0.95f, cx - r * 0.42f, cy + r * 0.42f, stroke);
+          fill.setAlpha(90);
+          canvas.drawCircle(cx - r * 0.52f, cy + r * 0.52f, r * 0.34f, fill);
+          fill.setAlpha(255);
+          canvas.drawCircle(cx - r * 0.52f, cy + r * 0.52f, r * 0.2f, fill);
+          break;
+        case 12: { // starfield: scattered dots + one sparkle
+          float[][] dots = {
+              {-0.72f, -0.55f, 0.1f}, {-0.2f, -0.82f, 0.08f}, {0.55f, -0.68f, 0.11f},
+              {-0.82f, 0.28f, 0.08f}, {0.78f, 0.05f, 0.09f}, {-0.35f, 0.72f, 0.1f},
+              {0.42f, 0.78f, 0.08f}, {0.05f, 0.32f, 0.07f}};
+          for (float[] d : dots) {
+            canvas.drawCircle(cx + d[0] * r, cy + d[1] * r, d[2] * r, fill);
+          }
+          Path sp = new Path();
+          float sx = cx + r * 0.18f, sy = cy - r * 0.18f, sr = r * 0.42f;
+          sp.moveTo(sx, sy - sr);
+          sp.quadTo(sx + sr * 0.16f, sy - sr * 0.16f, sx + sr, sy);
+          sp.quadTo(sx + sr * 0.16f, sy + sr * 0.16f, sx, sy + sr);
+          sp.quadTo(sx - sr * 0.16f, sy + sr * 0.16f, sx - sr, sy);
+          sp.quadTo(sx - sr * 0.16f, sy - sr * 0.16f, sx, sy - sr);
+          canvas.drawPath(sp, fill);
+          break;
+        }
         case 10: // confetti
         default: {
           float[][] pieces = {
@@ -683,19 +719,33 @@ final class UiKit {
     private int selected;
     private TabListener listener;
     private ValueAnimator bubbleAnimator;
+    private final boolean floating;
 
     GlassTabBar(Context context, ThemeColors theme, String[] tabLabels, int[] tabIcons) {
+      this(context, theme, tabLabels, tabIcons, true);
+    }
+
+    GlassTabBar(Context context, ThemeColors theme, String[] tabLabels, int[] tabIcons,
+        boolean floating) {
       super(context);
       this.theme = theme;
+      this.floating = floating;
       int height = dp(context, 64);
-      setBackground(new GlassDrawable(theme, height / 2f, context));
-      setElevation(dp(context, 14));
-      capsuleOutline(this, height / 2f);
+      if (floating) {
+        setBackground(new GlassDrawable(theme, height / 2f, context));
+        setElevation(dp(context, 14));
+        capsuleOutline(this, height / 2f);
+      } else {
+        // NPatch plain nav: flat bar, selected item simply dark/bold.
+        setBackgroundColor(theme.bg);
+        setElevation(0);
+      }
 
       bubble = new View(context);
       bubble.setBackground(rounded(theme.glassBubble, dp(context, 26),
           theme.glassEdge(), Math.max(1, dp(context, 1))));
       bubble.setElevation(dp(context, 3));
+      bubble.setVisibility(floating ? View.VISIBLE : View.GONE);
       addView(bubble, new LayoutParams(0, dp(context, 52), Gravity.CENTER_VERTICAL));
 
       row = new LinearLayout(context);
@@ -714,11 +764,16 @@ final class UiKit {
         item.setGravity(Gravity.CENTER);
         item.setClickable(true);
         item.setContentDescription(tabLabels[i]);
+        // Six tabs beside the LINE circle: shrink glyph/label so 2-char
+        // labels never ellipsize on narrow screens.
+        boolean compact = tabLabels.length > 5;
         icons[i] = new IconView(context, tabIcons[i], theme.muted);
-        item.addView(icons[i], new LinearLayout.LayoutParams(dp(context, 25), dp(context, 25)));
+        int iconSize = dp(context, compact ? 22 : 25);
+        item.addView(icons[i], new LinearLayout.LayoutParams(iconSize, iconSize));
         labels[i] = new TextView(context);
         labels[i].setText(tabLabels[i]);
-        labels[i].setTextSize(TEXT_CAPTION);
+        labels[i].setTextSize(compact ? 11 : TEXT_CAPTION);
+        labels[i].setSingleLine(true);
         labels[i].setTextColor(theme.muted);
         labels[i].setGravity(Gravity.CENTER);
         labels[i].setIncludeFontPadding(false);
@@ -763,11 +818,11 @@ final class UiKit {
     private void applySelectionColors() {
       for (int i = 0; i < icons.length; i++) {
         boolean on = i == selected;
-        icons[i].setColor(on ? theme.accent : theme.muted);
+        icons[i].setColor(on ? (floating ? theme.accent : theme.title) : theme.muted);
         labels[i].setTextColor(on ? theme.title : theme.muted);
         labels[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         // Keep the dot's space reserved so tabs never shift on selection.
-        dots[i].setAlpha(on ? 1f : 0f);
+        dots[i].setAlpha(floating && on ? 1f : 0f);
       }
     }
 
@@ -796,14 +851,14 @@ final class UiKit {
         return;
       }
       float from = bubble.getTranslationX();
-      bubbleAnimator = ValueAnimator.ofFloat(from, target);
-      bubbleAnimator.setDuration(420);
-      bubbleAnimator.setInterpolator(new OvershootInterpolator(1.15f));
+      bubbleAnimator = Motion.springAnimator(from, target, Motion.BUBBLE_MS,
+          Motion.tuned().springResponse(), Motion.tuned().springDamping());
       bubbleAnimator.addUpdateListener(anim -> {
         bubble.setTranslationX((Float) anim.getAnimatedValue());
         // Slight stretch while travelling, settling back at rest (spring feel).
         float fraction = anim.getAnimatedFraction();
-        float stretch = 1f + 0.07f * (float) Math.sin(fraction * Math.PI);
+        float stretch = 1f + 0.14f * (Motion.tuned().indicatorRubberPercent / 100f)
+            * (float) Math.sin(fraction * Math.PI);
         bubble.setScaleX(stretch);
         bubble.setScaleY(2f - stretch > 1f ? 1f : 2f - stretch);
       });
@@ -920,11 +975,17 @@ final class UiKit {
         bubble.setTranslationX(target);
         return;
       }
-      bubbleAnimator = ValueAnimator.ofFloat(bubble.getTranslationX(), target);
-      bubbleAnimator.setDuration(380);
-      bubbleAnimator.setInterpolator(new OvershootInterpolator(1.2f));
-      bubbleAnimator.addUpdateListener(
-          anim -> bubble.setTranslationX((Float) anim.getAnimatedValue()));
+      bubbleAnimator = Motion.springAnimator(bubble.getTranslationX(), target,
+          Motion.SEGMENT_MS, Motion.tuned().springResponse(),
+          Motion.tuned().springDamping());
+      bubbleAnimator.addUpdateListener(anim -> {
+        bubble.setTranslationX((Float) anim.getAnimatedValue());
+        float fraction = anim.getAnimatedFraction();
+        float stretch = 1f + 0.16f * (Motion.tuned().segmentElasticPercent / 100f)
+            * (float) Math.sin(fraction * Math.PI);
+        bubble.setScaleX(stretch);
+        bubble.setScaleY(Math.min(1f, 2f - stretch));
+      });
       bubbleAnimator.start();
     }
 

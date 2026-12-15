@@ -240,6 +240,8 @@ final class ChatFolders {
     nativeMergeEnabled = settings.nativeMergeEnabled;
     showUnreadFolder = settings.showUnreadFolder;
     materialYou = settings.materialYou;
+    accentColor = settings.accentColor;
+    amoled = settings.amoled;
     sheetContext = activity.getApplicationContext();
     applyConfig(settings);
     NativeFolders.setConfig(enabled, nativeMergeEnabled, config, showUnreadFolder);
@@ -310,10 +312,13 @@ final class ChatFolders {
   }
 
   static synchronized void updateSettings(EffectSettings settings) {
+    PerfDiag.countCategoryEvent();
     enabled = settings.categoriesEnabled;
     nativeMergeEnabled = settings.nativeMergeEnabled;
     showUnreadFolder = settings.showUnreadFolder;
     materialYou = settings.materialYou;
+    accentColor = settings.accentColor;
+    amoled = settings.amoled;
     applyConfig(settings);
     NativeFolders.setConfig(enabled, nativeMergeEnabled, config, showUnreadFolder);
     Activity activity = activityRef.get();
@@ -409,7 +414,15 @@ final class ChatFolders {
    * re-evaluated after each scan, so a native->overlay transition is picked up
    * within one (slow) interval at worst.
    */
+  // 1.0.2 performance guard: slow periodic scans under memory pressure.
+  private static volatile boolean guardThrottled;
+
+  static void setGuardThrottled(boolean throttled) {
+    guardThrottled = throttled;
+  }
+
   private static long periodicDelayMs() {
+    if (guardThrottled) return 10_000;
     if (enabled && NativeFolders.isActive()) return 2500;
     // Categories off: no strip to position, the scan only re-checks which
     // page is showing for the per-page falling toggles. Tab taps force an
@@ -487,6 +500,7 @@ final class ChatFolders {
   private static boolean deferredScanPending;
 
   private static synchronized void scan() {
+    PerfDiag.countScan();
     if (Animations.shouldDeferReturnWork()) {
       if (!deferredScanPending) {
         deferredScanPending = true;
@@ -867,7 +881,7 @@ final class ChatFolders {
                     "到 LINE「主頁 → 設定（齒輪）→ LINE Labs」，開啟「聊天室分類」，"
                         + "自訂分類就會接在原生分類列（全部／好友／官方帳號）後面。"
                         + "\n\n分類與聊天指派可以直接在 LINE 裡編輯（點「編輯」chip 或長按分類），"
-                        + "也可以在 Sakura Always App 裡設定，兩邊會自動同步。")
+                        + "也可以在 Sakura App 裡設定，兩邊會自動同步。")
                 .setPositiveButton("知道了", null)
                 .show();
           } catch (Throwable t) {
@@ -928,17 +942,19 @@ final class ChatFolders {
   // Material3 sakura palette for in-LINE sheets (0.8.3), matching the settings app.
   // 0.8.4: Material You dynamic color when enabled, else sakura palette.
   private static volatile boolean materialYou;
+  private static volatile int accentColor;
+  private static volatile boolean amoled;
   private static volatile android.content.Context sheetContext;
 
   private static ThemeColors sheetTheme(boolean dark) {
     android.content.Context ctx = sheetContext;
     if (ctx == null) return null;
-    return ThemeColors.resolve(ctx, materialYou, dark);
+    return ThemeColors.resolve(ctx, materialYou, dark, accentColor, amoled);
   }
 
   private static int sheetBg(boolean dark) {
     ThemeColors t = sheetTheme(dark);
-    return t != null ? ThemeColors.withAlpha(t.surface, dark ? 238 : 246)
+    return t != null ? ThemeColors.withAlpha(t.surface, t.amoled ? 255 : dark ? 238 : 246)
         : dark ? Color.rgb(38, 29, 35) : Color.WHITE;
   }
 
@@ -1002,7 +1018,7 @@ final class ChatFolders {
         case android.view.MotionEvent.ACTION_UP:
         case android.view.MotionEvent.ACTION_CANCEL:
           v.animate().scaleX(1f).scaleY(1f).setDuration(220)
-              .setInterpolator(new android.view.animation.OvershootInterpolator(2.2f)).start();
+              .setInterpolator(Motion.press()).start();
           break;
         default:
           break;
@@ -1318,7 +1334,7 @@ final class ChatFolders {
 
       TextView hint =
           sheetTextView(
-              activity, "點分類勾選聊天；改動會即時生效並同步到 Sakura Always App。", 13, sheetSubText(dark), false);
+              activity, "點分類勾選聊天；改動會即時生效並同步到 Sakura App。", 13, sheetSubText(dark), false);
       hint.setPadding(0, dp(activity, 6), 0, dp(activity, 6));
       column.addView(hint);
 

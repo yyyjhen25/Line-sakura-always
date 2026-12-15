@@ -25,7 +25,7 @@ public final class ProbeReceiver extends BroadcastReceiver {
           && !CrashCapture.ACTION_DIAGNOSTICS.equals(action)) return;
       String kind = intent.getStringExtra("kind");
       if (kind != null) {
-        if (!kind.equals("hook_status") && !kind.equals("crash")) return;
+        if (!kind.equals("hook_status") && !kind.equals("crash") && !kind.equals("perf")) return;
         String text = intent.getStringExtra("text");
         if (text == null || text.length() > 20000) return;
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -46,9 +46,11 @@ public final class ProbeReceiver extends BroadcastReceiver {
         // Keep diagnostics across probe sessions; only reset probe chunks.
         String hookStatus = prefs.getString("hook_status", null);
         String crash = prefs.getString("crash", null);
+        String perf = prefs.getString("perf", null);
         editor.clear().putString("session", session).putInt("total", total);
         if (hookStatus != null) editor.putString("hook_status", hookStatus);
         if (crash != null) editor.putString("crash", crash);
+        if (perf != null) editor.putString("perf", perf);
       }
       editor.putString("chunk" + index, chunk).apply();
       if (resultText(context) != null && onProbeStored != null) onProbeStored.run();
@@ -72,6 +74,11 @@ public final class ProbeReceiver extends BroadcastReceiver {
   static String hookStatusText(Context context) {
     return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         .getString("hook_status", null);
+  }
+
+  static String perfText(Context context) {
+    return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString("perf", null);
   }
 
   static String crashText(Context context) {

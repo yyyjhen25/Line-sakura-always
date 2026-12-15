@@ -10,6 +10,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -87,8 +88,14 @@ final class NativeFolders {
       out.append("  ").append(hook).append(": ").append(value).append('\n');
     }
     out.append("  enabled=").append(enabled).append('\n');
+    // 1.3.0: DexKit is not bundled (its AAR + native lib would need staging
+    // inside NPatch LINE); anchors are shape-validated and any mismatch
+    // falls back to the overlay strip. NativeProbe keeps manual anchors.
+    out.append("  anchor-fallback: shape-validated; DexKit not bundled; ")
+        .append("overlay fallback on mismatch\n");
     out.append(ChatFolders.dynamicDiagnostics());
     out.append(Animations.hookStatusText());
+    out.append(SettingsInject.statusText());
     return out.toString();
   }
 
@@ -97,7 +104,7 @@ final class NativeFolders {
     if (context == null) return;
     status("native-active", String.valueOf(nativeActive));
     CrashCapture.sendDiagnostics(context, "hook_status",
-        "Sakura Always Hook 狀態\n" + hookStatusText());
+        "Sakura Hook 狀態\n" + hookStatusText());
   }
   private static volatile boolean enabled;
   private static volatile Categories.Config config = Categories.defaults();
@@ -173,6 +180,18 @@ final class NativeFolders {
     fakeTitles.put(FAKE_RES_ID_BASE + 200, "未讀");
   }
 
+  /** StateFlow shape: named *StateFlow or exposes getValue/setValue (setFlowValue's contract). */
+  private static boolean isStateFlowShape(Class<?> type) {
+    if (type.getName().contains("StateFlow")) return true;
+    boolean getter = false;
+    boolean setter = false;
+    for (Method m : type.getMethods()) {
+      if ("getValue".equals(m.getName()) && m.getParameterCount() == 0) getter = true;
+      if ("setValue".equals(m.getName()) && m.getParameterCount() == 1) setter = true;
+    }
+    return getter && setter;
+  }
+
   // ---- hook installation ---------------------------------------------------
 
   static void install(XposedModule module, ClassLoader classLoader) {
@@ -191,6 +210,11 @@ final class NativeFolders {
           || folderTitleField.getType() != int.class
           || folderDotField.getType() != boolean.class
           || !List.class.isAssignableFrom(folderItemsField.getType())
+          || !List.class.isAssignableFrom(friendItemsField.getType())
+          || Modifier.isStatic(folderIdField.getModifiers())
+          || Modifier.isStatic(folderTitleField.getModifiers())
+          || Modifier.isStatic(folderItemsField.getModifiers())
+          || Modifier.isStatic(friendItemsField.getModifiers())
           || !folder.isAssignableFrom(friendFolder)) {
         status("folder-list q7", "FAILED folder model shape mismatch");
         Log.w(TAG, "NativeFolders: folder model shape mismatch, overlay fallback");
@@ -212,10 +236,24 @@ final class NativeFolders {
       }
       buildFoldersMethod.setAccessible(true);
       Method onSelected = viewModel.getDeclaredMethod("x7", Long.class);
+      String x7Return = onSelected.getReturnType().getName();
+      if (!"void".equals(x7Return) && !x7Return.endsWith(".Unit")) {
+        status("folder-list q7", "FAILED x7 shape mismatch return=" + x7Return);
+        Log.w(TAG, "NativeFolders: x7 shape mismatch, overlay fallback");
+        return;
+      }
       onSelected.setAccessible(true);
       foldersFlowField = viewModel.getDeclaredField("X");
-      foldersFlowField.setAccessible(true);
       selectedFlowField = viewModel.getDeclaredField("y");
+      if (!isStateFlowShape(foldersFlowField.getType())
+          || !isStateFlowShape(selectedFlowField.getType())
+          || Modifier.isStatic(foldersFlowField.getModifiers())
+          || Modifier.isStatic(selectedFlowField.getModifiers())) {
+        status("folder-list q7", "FAILED flow field shape mismatch");
+        Log.w(TAG, "NativeFolders: flow shape mismatch, overlay fallback");
+        return;
+      }
+      foldersFlowField.setAccessible(true);
       selectedFlowField.setAccessible(true);
 
       module.hook(buildFoldersMethod).intercept(chain -> {

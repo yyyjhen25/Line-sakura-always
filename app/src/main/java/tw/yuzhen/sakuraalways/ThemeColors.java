@@ -19,6 +19,8 @@ import android.os.Build;
 final class ThemeColors {
   final boolean dark;
   final boolean materialYou;
+  /** AMOLED pure-black mode (1.4.0): forces dark, true-black neutrals. */
+  final boolean amoled;
   final int bg, surface, surfaceVariant, title, text, muted;
   final int accent, onAccent, primaryContainer, onPrimaryContainer, outline;
 
@@ -49,11 +51,22 @@ final class ThemeColors {
   final int cardStroke;
   final int success;
   final int error;
+  /** NPatch-style blue section label (accent under Material You). */
+  final int section;
+  final int warningBg;
+  final int warningText;
 
   private ThemeColors(boolean dark, boolean materialYou, int bg, int surface,
       int surfaceVariant, int title, int text, int muted, int accent, int onAccent,
       int primaryContainer, int onPrimaryContainer, int outline) {
-    this.dark = dark; this.materialYou = materialYou;
+    this(dark, materialYou, bg, surface, surfaceVariant, title, text, muted, accent,
+        onAccent, primaryContainer, onPrimaryContainer, outline, false);
+  }
+
+  private ThemeColors(boolean dark, boolean materialYou, int bg, int surface,
+      int surfaceVariant, int title, int text, int muted, int accent, int onAccent,
+      int primaryContainer, int onPrimaryContainer, int outline, boolean amoled) {
+    this.dark = dark; this.materialYou = materialYou; this.amoled = amoled;
     this.bg = bg; this.surface = surface; this.surfaceVariant = surfaceVariant;
     this.title = title; this.text = text; this.muted = muted;
     this.accent = accent; this.onAccent = onAccent;
@@ -75,13 +88,18 @@ final class ThemeColors {
     // opaque enough that tab labels stay readable over any card. The fill is
     // plum-tinted at night, petal-white by day.
     this.glassFill = withAlpha(
-        dark ? mix(surfaceVariant, nightPlum, 0.35f) : mix(Color.WHITE, primaryContainer, 0.18f),
-        dark ? 172 : 180);
+        amoled ? Color.rgb(10, 10, 12)
+            : dark ? mix(surfaceVariant, nightPlum, 0.35f)
+                : mix(Color.WHITE, primaryContainer, 0.18f),
+        amoled ? 225 : dark ? 172 : 180);
     this.glassBubble = dark
         ? Color.argb(52, 255, 255, 255)
         : Color.argb(222, 255, 255, 255);
     this.specular = dark ? Color.argb(110, 255, 255, 255) : Color.argb(235, 255, 255, 255);
-    this.cardStroke = withAlpha(outline, dark ? 120 : 140);
+    this.cardStroke = withAlpha(outline, amoled ? 90 : dark ? 120 : 140);
+    this.section = dark ? Color.rgb(142, 142, 150) : Color.rgb(128, 128, 136);
+    this.warningBg = dark ? Color.rgb(74, 44, 34) : Color.rgb(253, 227, 215);
+    this.warningText = dark ? Color.rgb(255, 181, 157) : Color.rgb(217, 79, 4);
     this.success = Color.rgb(6, 199, 85);
     this.error = dark ? Color.rgb(255, 180, 171) : Color.rgb(186, 26, 26);
   }
@@ -93,6 +111,48 @@ final class ThemeColors {
 
   static ThemeColors resolve(Context context, boolean materialYou) {
     return resolve(context, materialYou, isDark(context));
+  }
+
+  /** Accent override (1.1.0): keeps neutrals (sakura or Material You) and
+   *  re-derives accent/container from the chosen hue, lightness-adjusted
+   *  per mode so text on accent stays readable. 0 = no override. */
+  static ThemeColors resolve(Context context, boolean materialYou, int accentColor) {
+    return resolve(context, materialYou, isDark(context), accentColor);
+  }
+
+  static ThemeColors resolve(Context context, boolean materialYou, int accentColor,
+      boolean amoled) {
+    return resolve(context, materialYou, isDark(context), accentColor, amoled);
+  }
+
+  static ThemeColors resolve(Context context, boolean materialYou, boolean dark,
+      int accentColor) {
+    return resolve(context, materialYou, dark, accentColor, false);
+  }
+
+  static ThemeColors resolve(Context context, boolean materialYou, boolean dark,
+      int accentColor, boolean amoled) {
+    // AMOLED forces the dark palette with true-black neutrals (accent and
+    // Material You accent survive; only neutrals go pure black).
+    ThemeColors base = resolve(context, materialYou, amoled || dark);
+    if (amoled) {
+      base = new ThemeColors(true, base.materialYou,
+          Color.BLACK, Color.BLACK, Color.rgb(16, 16, 20),
+          Color.rgb(250, 248, 252), Color.rgb(240, 238, 245), Color.rgb(160, 158, 170),
+          base.accent, base.onAccent, base.primaryContainer, base.onPrimaryContainer,
+          Color.rgb(46, 45, 54), true);
+    }
+    if (accentColor == 0) return base;
+    float[] hsv = new float[3];
+    Color.colorToHSV(accentColor, hsv);
+    float sat = Math.max(0.35f, Math.min(0.85f, hsv[1]));
+    int accent = Color.HSVToColor(new float[] {hsv[0], sat, dark ? 0.92f : 0.72f});
+    int onAccent = dark ? Color.rgb(40, 24, 32) : Color.WHITE;
+    int container = Color.HSVToColor(new float[] {hsv[0], sat * 0.45f, dark ? 0.38f : 0.94f});
+    int onContainer = Color.HSVToColor(new float[] {hsv[0], sat * 0.7f, dark ? 0.95f : 0.32f});
+    return new ThemeColors(base.dark, base.materialYou, base.bg, base.surface,
+        base.surfaceVariant, base.title, base.text, base.muted, accent, onAccent,
+        container, onContainer, base.outline, base.amoled);
   }
 
   static ThemeColors resolve(Context context, boolean materialYou, boolean dark) {
@@ -117,7 +177,7 @@ final class ThemeColors {
         }
         return new ThemeColors(false, true,
             c.apply(android.R.color.system_neutral1_50),
-            Color.WHITE,
+            c.apply(android.R.color.system_neutral2_100),
             c.apply(android.R.color.system_neutral2_100),
             c.apply(android.R.color.system_accent1_900),
             c.apply(android.R.color.system_neutral1_900),
@@ -133,16 +193,16 @@ final class ThemeColors {
     }
     if (dark) {
       return new ThemeColors(true, false,
-          Color.rgb(27, 17, 31), Color.rgb(41, 28, 44), Color.rgb(59, 41, 60),
-          Color.rgb(255, 227, 238), Color.rgb(243, 229, 238), Color.rgb(199, 174, 192),
+          Color.rgb(0, 0, 0), Color.rgb(0, 0, 0), Color.rgb(36, 36, 40),
+          Color.rgb(245, 243, 247), Color.rgb(236, 234, 240), Color.rgb(169, 167, 180),
           Color.rgb(255, 171, 203), Color.rgb(92, 22, 56),
-          Color.rgb(112, 44, 80), Color.rgb(255, 227, 238), Color.rgb(92, 68, 90));
+          Color.rgb(112, 44, 80), Color.rgb(255, 227, 238), Color.rgb(68, 67, 78));
     }
     return new ThemeColors(false, false,
-        Color.rgb(253, 245, 248), Color.WHITE, Color.rgb(250, 232, 240),
-        Color.rgb(79, 34, 62), Color.rgb(64, 40, 56), Color.rgb(128, 98, 114),
-        Color.rgb(190, 48, 104), Color.WHITE,
-        Color.rgb(255, 217, 231), Color.rgb(96, 36, 68), Color.rgb(234, 203, 217));
+        Color.WHITE, Color.WHITE, Color.rgb(241, 241, 243),
+        Color.rgb(27, 27, 31), Color.rgb(36, 36, 42), Color.rgb(110, 111, 120),
+        Color.rgb(214, 51, 112), Color.WHITE,
+        Color.rgb(255, 217, 231), Color.rgb(96, 36, 68), Color.rgb(201, 202, 210));
   }
 
   static int withAlpha(int color, int alpha) {

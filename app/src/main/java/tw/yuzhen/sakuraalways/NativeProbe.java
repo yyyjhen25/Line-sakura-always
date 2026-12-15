@@ -122,7 +122,7 @@ final class NativeProbe {
   private static String collect(Context context, ClassLoader classLoader) {
     long deadline = System.currentTimeMillis() + BUDGET_MS;
     StringBuilder out = new StringBuilder();
-    out.append("Sakura Always 原生分類探測 0.5.0-probe\n");
+    out.append("Sakura 原生分類探測 0.5.0-probe\n");
     out.append("時間: ")
         .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.TAIWAN).format(new Date()))
         .append("\nLINE 版本: ")

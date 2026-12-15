@@ -28,8 +28,9 @@ import android.view.ViewPropertyAnimator;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ImageView;
+import android.view.ViewTreeObserver;
 import android.view.animation.Animation;
-import android.view.animation.OvershootInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
 import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
@@ -65,6 +66,17 @@ import java.util.concurrent.ConcurrentHashMap;
  * programmatic path remains only as a fallback if no system anims resolve. Chat rooms also
  * get Telegram-style swipe-right-to-go-back (interactive drag from anywhere on the chat,
  * snap-back or slide-out finish), gated by its own toggle.
+ *
+ * <p>1.5.8: ios_push chat enter/exit returns to the 0.6.3 system window
+ * transition. 1.5.7 evidence (waits 76-374ms yet worst gaps 8/41/74/50/83/58ms)
+ * showed holding the decor off-screen until frame cadence stabilised does not
+ * reliably help: cold-load bursts continue during the decor-transform slide,
+ * and translating the full-screen Compose decor redraws it. With a system
+ * window transition SurfaceFlinger moves the window surface instead, so the
+ * load burst no longer competes with a per-frame decor redraw. Only the
+ * user-selected ios_push style takes this path for chat rooms; every other
+ * style (incl. bottom, and non-chat screens) keeps the decor transform, and
+ * swipe-back keeps its own gesture. No off-screen hold / stable wait here.
  *
  * <p>0.6.4: swipe-back was ineffective as a 28dp left-edge gesture — that strip overlaps
  * Android's system gesture-navigation back zone, so the system often consumed the swipe
@@ -138,9 +150,41 @@ final class Animations {
   // Cached interpolators: allocating a PathInterpolator per animation (and per dim /
   // parallax / folder slide) is pure GC churn on the transition hot path.
   private static final PathInterpolator IOS_CURVE = new PathInterpolator(0.32f, 0.72f, 0f, 1f);
-  private static final OvershootInterpolator ZOOM_SPRING = new OvershootInterpolator(0.9f);
-  private static final OvershootInterpolator MESSAGE_SPRING = new OvershootInterpolator(1.4f);
-  private static final OvershootInterpolator NAV_SPRING = new OvershootInterpolator(2.2f);
+  // 1.5.6: Telegram-style chat enter curve (DecelerateInterpolator 1.5).
+  private static final DecelerateInterpolator CHAT_ENTER_CURVE =
+      new DecelerateInterpolator(1.5f);
+  // 1.5.7: chat decor waits off-screen until frame cadence is stable
+  // (content finished its cold load), capped so a slow chat never reads
+  // as a hang. The list underneath stays visible through the transparent
+  // window during the wait, so this reads as the list holding for a
+  // beat, never as a black/blank screen. Evidence (1.5.6): first frame
+  // ready at 27ms and wait only 34-41ms, yet the slide still hit
+  // 49/83ms worst gaps -- the first frame existing is not the content
+  // being done loading; the load burst ran during the slide. Warm
+  // chats (2nd/3rd tap) have no burst, so they pass the stability
+  // check at the minimum hold and slide almost immediately.
+  private static final long CHAT_ENTER_WAIT_TIMEOUT_MS = 350;
+  private static final long CHAT_ENTER_MIN_HOLD_MS = 70;
+  // A frame gap at/under this counts as stable cadence (120Hz=8ms,
+  // 60Hz=17ms, one missed 120Hz frame=17ms; a cold-load burst is
+  // 49-83ms and resets the streak).
+  private static final long CHAT_ENTER_STABLE_GAP_MS = 24;
+  // Consecutive stable gaps required after the first drawn frame.
+  private static final int CHAT_ENTER_STABLE_FRAMES = 4;
+  // 1.4.0: shared Motion tokens (Motion.java) — one spring vocabulary for
+  // settings UI + LINE. Swipe-back completes on snappy, snaps back on
+  // smooth; both preserve release velocity analytically (animateSwipeSpring).
+  private static final float MOTION_SMOOTH_RESPONSE = Motion.SMOOTH_RESPONSE;
+  private static final float MOTION_SMOOTH_DAMPING = Motion.SMOOTH_DAMPING;
+  private static final float MOTION_SNAPPY_RESPONSE = Motion.SNAPPY_RESPONSE;
+  private static final float MOTION_SNAPPY_DAMPING = Motion.SNAPPY_DAMPING;
+  private static final float MOTION_BOUNCY_RESPONSE = Motion.BOUNCY_RESPONSE;
+  private static final float MOTION_BOUNCY_DAMPING = Motion.BOUNCY_DAMPING;
+  // Velocity-projection horizon for the complete/snap decision (seconds).
+  private static final float SWIPE_PROJECTION_SECONDS = 0.25f;
+  private static final android.view.animation.Interpolator ZOOM_SPRING = Motion.snappy();
+  private static final android.view.animation.Interpolator MESSAGE_SPRING = Motion.bouncy();
+  private static final android.view.animation.Interpolator NAV_SPRING = Motion.press();
   private static final long POP_TIMEOUT_MS = 900;
 
   private static volatile EffectSettings settings = EffectSettings.defaults();
@@ -168,6 +212,21 @@ final class Animations {
   private static volatile int transitionExcludedCount;
   private static volatile String lastTransition = "none";
   private static volatile String lastTransitionFrames = "n/a";
+  // 1.5.6 chat-enter first-frame wait diagnostics.
+  private static volatile String lastEnterWait = "n/a";
+  private static int enterWaitGeneration;
+  // 1.5.7: wait time of the chat enter currently about to slide, keyed
+  // by activity so the frame meter can file it into the history ring.
+  private static final Map<Activity, Long> enterWaitMsByActivity = new WeakHashMap<>();
+  // 1.5.7: ring of the last few completed transitions (enter/exit,
+  // activity simple name, enter wait, slide worst gap, frames). A
+  // single last-transition line kept being overwritten by the next
+  // screen (e.g. opening Settings to read diagnostics erased the chat
+  // evidence); the ring keeps chat enters visible after that.
+  private static final int TRANSITION_HISTORY_MAX = 6;
+  private static final java.util.ArrayDeque<String> transitionHistory =
+      new java.util.ArrayDeque<>();
+  private static int transitionHistorySeq;
   // True while an enter/pop transition is animating: falling particles pause, folder
   // slide and message bounce stand down, so the transition owns the frame budget.
   private static volatile boolean transitionRunning;
@@ -180,6 +239,32 @@ final class Animations {
   /** True while WE call overridePendingTransition, so our hook lets it through. */
   private static final ThreadLocal<Boolean> internalOverride = new ThreadLocal<>();
   private static int transitionGeneration;
+  // 1.5.8: timestamps of the in-flight system-window chat enter/exit, so the
+  // override hooks can tell LINE's own override calls during that window
+  // (replace with our slide pair) from unrelated screens (suppress to 0,0
+  // for decor styles as before).
+  private static volatile long systemChatEnterAt;
+  private static volatile long systemChatExitAt;
+  // 1.5.2 click-zoom: last tap origin (window fractions) + per-activity
+  // origin so pop shrinks back to the exact row that was tapped.
+  private static float tapDownX, tapDownY;
+  private static long tapDownTime;
+  private static float tapOriginX = 0.5f, tapOriginY = 0.5f;
+  private static long tapOriginAt;
+  private static final Map<Activity, float[]> clickZoomOrigins = new WeakHashMap<>();
+  // 1.5.3: effective style per entering activity. Chat rooms opened from
+  // the chat list always use click-zoom (user request), whatever the
+  // global style is; the map lets pop shrink back to the tapped row.
+  private static final Map<Activity, String> activityTransitionStyle =
+      new WeakHashMap<>();
+  private static WeakReference<View> mainDecor = new WeakReference<>(null);
+  private static long lastObserveEventKey = -1;
+  // Set when a swipe-back completes; MainActivity resume inside this
+  // window must reset transforms instantly, never animate-restore them
+  // (that restore animation was the visible list flash on return).
+  private static volatile long swipeReturnPendingAt;
+  // Frame-guard degrade for click-zoom/list effects (1 = full effect).
+  private static volatile float effectDegrade = 1f;
   private static final Map<View, Integer> savedLayerType = new WeakHashMap<>();
 
   private Animations() {}
@@ -192,6 +277,7 @@ final class Animations {
     if (newSettings != null) {
       boolean wasSwipeBack = settings.swipeBack;
       settings = newSettings;
+      Motion.configure(newSettings);
       durationHookPassthrough =
           newSettings.animSpeedPercent == 100 && newSettings.stickerSpeedPercent == 100;
       if (wasSwipeBack && !newSettings.swipeBack) {
@@ -237,6 +323,19 @@ final class Animations {
         .append(" folderSwitch=").append(s.folderSwitchAnim)
         .append(" bottomNav=").append(s.bottomNavBounce)
         .append(" swipeBack=").append(s.swipeBack)
+        .append(" spring=").append(s.springStiffness).append("/")
+        .append(s.springDampingPercent)
+        .append(" transMs=").append(s.transitionDurationMs)
+        .append(" parallax=").append(s.parallaxPercent)
+        .append(" listScroll=").append(s.listScrollEffect)
+        .append("/").append(s.listScrollStrength)
+        .append(" smooth=").append(s.scrollSmoothPercent)
+        .append(" friction=").append(s.scrollFrictionPercent)
+        .append(" overscroll=").append(s.scrollOverscrollPercent)
+        .append(" frameGuard=").append(s.scrollFrameGuard)
+        .append(" degrade=").append(Math.round(effectDegrade * 100))
+        .append(" clickZoom=").append(s.clickZoomStartPercent)
+        .append("/").append(s.clickZoomDimPercent)
         .append("\n  anim-transition-mode: ").append(transitionMode)
         .append(systemAnimNames.isEmpty() ? "" : " (" + systemAnimNames + ")")
         .append("\n  anim-swipe-back-last: ").append(lastSwipeBack)
@@ -246,19 +345,35 @@ final class Animations {
         .append("\n  anim-transition-excluded: ").append(transitionExcludedCount)
         .append(" last-transition: ").append(lastTransition)
         .append("\n  anim-transition-frames: ").append(lastTransitionFrames)
+        .append("\n  anim-enter-wait: ").append(lastEnterWait)
+        .append("\n  anim-transition-history: ").append(transitionHistoryText())
         .append("\n  anim-swipe-frames: ").append(lastSwipeFrames)
         .append("\n  anim-swipe-release: ").append(lastSwipeReleaseSequence)
         .append("\n  anim-swipe-mode: ").append(swipeMode)
         .append("\n  anim-return-cover: ").append(lastReturnCover)
         .append("\n  anim-overlay-hidden: count=").append(SakuraView.lastOverlayHiddenCount())
         .append(" calls=").append(SakuraView.overlayHideCalls())
+        .append("\n  anim-transition-loadshed: overlayStops=")
+        .append(SakuraView.transitionStopCalls())
+        .append(" resumes=").append(SakuraView.transitionResumeCalls())
+        .append(" drawsSuppressed=").append(SakuraView.transitionDrawsSuppressed())
         .append(" instances=").append(SakuraView.overlayInstanceCount())
+        .append(" peak=").append(SakuraView.transitionPeakInstances())
+        .append(" attached=").append(SakuraView.overlayAttachedCount())
+        .append(" registered=").append(SakuraView.overlayRegisteredTotal())
+        .append(" viewsStopped=").append(SakuraView.transitionViewsStopped())
         .append("\n  anim-snapshot-size: bmp=")
         .append(listSnapshot != null ? listSnapshot.getWidth() + "x" + listSnapshot.getHeight() : "none")
         .append(" src=").append(snapshotSourceWidth).append("x").append(snapshotSourceHeight)
         .append(" decor=").append(swipeDecorWidth).append("x").append(swipeDecorHeight)
-        .append(" cfg=").append(snapshotConfigName).append(" scale=1.0");
-    out.append("\n").append(Translate.diagnostics(settings));
+        .append(" cfg=").append(snapshotConfigName).append(" scale=1.0")
+        .append("\n  anim-snapshot-capture: last=").append(snapshotLastCapture)
+        .append(" durationMs=").append(snapshotLastDurationMs)
+        .append(" captures=").append(snapshotCaptureCount)
+        .append(" deferred=").append(snapshotDeferredCount)
+        .append(" hardwareUnsupported=").append(snapshotHardwareUnsupported)
+        .append(" ageMs=").append(snapshotCapturedAt == 0 ? -1
+            : System.currentTimeMillis() - snapshotCapturedAt);
     return out.toString();
   }
 
@@ -348,6 +463,11 @@ final class Animations {
   }
 
   /** Duration for our own transitions, folding the global speed in exactly once. */
+  /** 1.5.1: user transition duration replaces the 300ms push base. */
+  private static long pushBaseMs() {
+    return settings.transitionDurationMs;
+  }
+
   private static long transitionDuration(long baseMs) {
     int percent = settings.animSpeedPercent;
     if (percent <= 0) return 0;
@@ -355,10 +475,100 @@ final class Animations {
     return Math.max(80, Math.min(800, scaled));
   }
 
-  private static boolean iosTransition() {
+  /** Any user-picked transition replacing LINE's (1.5.0 list). */
+  private static boolean customTransition() {
     String style = settings.transitionStyle;
-    return EffectSettings.TRANSITION_IOS_PUSH.equals(style)
-        || EffectSettings.TRANSITION_IOS_ZOOM.equals(style);
+    return !EffectSettings.TRANSITION_DEFAULT.equals(style)
+        && !EffectSettings.TRANSITION_NONE.equals(style);
+  }
+
+  private static String style() {
+    return settings.transitionStyle;
+  }
+
+  private static String styleFor(Activity activity) {
+    if (activity != null) {
+      synchronized (activityTransitionStyle) {
+        String effective = activityTransitionStyle.get(activity);
+        if (effective != null) return effective;
+      }
+    }
+    return settings.transitionStyle;
+  }
+
+  /** Chat list -> chat room always click-zooms from the tapped row. */
+  private static boolean chatListClickZoom(Activity activity, Activity previous) {
+    // Fixed click-zoom stays removed (1.5.0 base).
+    return false;
+  }
+
+  /**
+   * 1.5.2: style actually used for chat-room enter/pop. Only pure-translation
+   * styles run on the chat decor: scale/alpha/rotation on the Compose chat
+   * content was the black-flash / small-card / avatar-vanish root cause.
+   * Default and every scale/rotation style degrade to iOS push in chat
+   * (full style still applies to other screens); none stays none.
+   */
+  private static String chatEffectiveStyle() {
+    if (noTransitionActive()) return EffectSettings.TRANSITION_NONE;
+    String style = settings.transitionStyle;
+    if (EffectSettings.TRANSITION_BOTTOM.equals(style)) {
+      return EffectSettings.TRANSITION_BOTTOM;
+    }
+    return EffectSettings.TRANSITION_IOS_PUSH;
+  }
+
+  /**
+   * 1.5.8: true when chat enter/exit should run as a system window
+   * transition: only when the user actually selected ios_push (other
+   * styles keep their decor path unchanged, incl. bottom and the
+   * chat-degrades-to-ios-push fallback for scale/rotation styles).
+   */
+  private static boolean iosPushSystemChat() {
+    return EffectSettings.TRANSITION_IOS_PUSH.equals(settings.transitionStyle)
+        && settings.animSpeedPercent > 0;
+  }
+
+  private static View decorView(Activity activity) {
+    try {
+      Window window = activity.getWindow();
+      return window != null ? window.peekDecorView() : null;
+    } catch (Throwable ignored) {
+      return null;
+    }
+  }
+
+  /** Chat enter initial transform on the whole decor, before first frame. */
+  private static void applyChatEnterInitial(Activity activity) {
+    View decor = decorView(activity);
+    if (decor == null) return;
+    decor.animate().cancel();
+    decor.setScaleX(1f);
+    decor.setScaleY(1f);
+    decor.setAlpha(1f);
+    decor.setRotationY(0f);
+    if (EffectSettings.TRANSITION_BOTTOM.equals(styleFor(activity))) {
+      decor.setTranslationX(0f);
+      decor.setTranslationY(screenHeight(activity));
+    } else {
+      decor.setTranslationX(screenWidth(activity));
+      decor.setTranslationY(0f);
+    }
+  }
+
+  private static void resetDecorTransform(Activity activity) {
+    try {
+      View decor = decorView(activity);
+      if (decor == null) return;
+      decor.animate().cancel();
+      decor.setTranslationX(0f);
+      decor.setTranslationY(0f);
+      decor.setScaleX(1f);
+      decor.setScaleY(1f);
+      decor.setAlpha(1f);
+      decor.setRotationY(0f);
+    } catch (Throwable ignored) {
+    }
   }
 
   private static boolean noTransition() {
@@ -387,22 +597,41 @@ final class Animations {
           if (isTrampoline(activity)) {
             transitionExcludedCount++;
             lastTransition = "excluded trampoline " + activity.getClass().getSimpleName();
-          } else if (iosTransition() && settings.animSpeedPercent > 0
-              && !isSplashOrLauncher(activity) && resolveSystemAnims(activity)) {
-            // System window animation (set by the caller's startActivity hook or by
-            // LINE's own override call, which we rewrite). Calling it here too covers
-            // launches with no in-process caller (notification, deep link); if the
-            // window transition was already decided this is a harmless no-op.
-            if (lastResumed.get() != null && lastResumed.get() != activity) {
-              applySystemTransition(activity, true);
-              lastTransition = "enter system " + settings.transitionStyle + " "
-                  + activity.getClass().getSimpleName();
+          } else if (isChatActivity(activity) && iosPushSystemChat()) {
+            // 1.5.8: system window transition (see class doc). Do NOT
+            // suppress it and do NOT prepare an off-screen decor transform
+            // or stable-frame wait; just track the previous screen, keep
+            // the decor at identity, loadshed falling particles, and
+            // re-assert the open pair on the destination (the caller-side
+            // call in onActivityStarted is the primary one).
+            previousActivity = new WeakReference<>(lastResumed.get());
+            synchronized (activityTransitionStyle) {
+              activityTransitionStyle.put(
+                  activity, EffectSettings.TRANSITION_IOS_PUSH);
             }
+            resetDecorTransform(activity);
+            resetContentTransform(activity);
+            SakuraView.registerFound(decorView(activity));
+            Activity prevSys = lastResumed.get();
+            if (prevSys != null) SakuraView.registerFound(decorView(prevSys));
+            resolveSystemAnims(activity);
+            applySystemTransition(activity, true);
+            systemChatEnterAt = SystemClock.elapsedRealtime();
+            lastEnterWait = "waitMs=0 reason=system-window";
+            lastTransition = "enter ios_push system-window "
+                + activity.getClass().getSimpleName();
+            pauseParticlesBriefly(
+                "enter", activity.getClass().getSimpleName(), "system-window");
           } else if (shouldAnimateEnter(activity)) {
-            // Fallback only: no system anim resources resolved.
+            // 1.5.0: every picked style runs as a decor transform with the
+            // system window transition suppressed via overridePendingTransition
+            // (0,0). Module anim resources cannot be loaded by LINE's window
+            // transition (they live in the module package), and decor transforms
+            // let the speed slider scale duration. Hardware layer + paused
+            // falling particles keep the frame budget.
             suppressSystemTransition(activity);
             prepareEnter(activity);
-          } else if (noTransitionActive()) {
+          } else if (noTransitionActive() || customTransition()) {
             suppressSystemTransition(activity);
           }
         } catch (Throwable t) {
@@ -445,21 +674,45 @@ final class Animations {
             return chain.proceed();
           }
           if (isTrampoline(activity)) return chain.proceed();
-          if (iosTransition() && settings.animSpeedPercent > 0
-              && !isSplashOrLauncher(activity) && resolveSystemAnims(activity)
-              && !finishAllowed.contains(activity)) {
-            // System pop: no delayed finish, SurfaceFlinger slides the windows.
-            applySystemTransition(activity, false);
+          if (isChatActivity(activity) && !noTransitionActive()
+              && !iosPushSystemChat()) {
+            // System-window exit pauses with a history meter below instead.
             pauseParticlesBriefly();
-            lastTransition = "pop system " + settings.transitionStyle + " "
+            Activity prev = previousActivity.get();
+            if (prev != null && prev != activity) {
+              resetContentTransform(prev);
+              resetDecorTransform(prev);
+            }
+          }
+          if (isChatActivity(activity) && iosPushSystemChat()
+              && lastResumed.get() == activity
+              && !finishAllowed.contains(activity)) {
+            // 1.5.8: system window pop. Finish for real (no delayed decor
+            // pop), then set the close pair -- the documented point is
+            // right after finish(). Swipe-back never reaches here
+            // (swipeFinishing handled above).
+            systemChatExitAt = SystemClock.elapsedRealtime();
+            resolveSystemAnims(activity);
+            resetDecorTransform(activity);
+            resetContentTransform(activity);
+            Activity prevExit = previousActivity.get();
+            if (prevExit != null && prevExit != activity) {
+              resetContentTransform(prevExit);
+              resetDecorTransform(prevExit);
+            }
+            lastTransition = "exit ios_push system-window "
                 + activity.getClass().getSimpleName();
-            return chain.proceed();
+            pauseParticlesBriefly(
+                "exit", activity.getClass().getSimpleName(), "system-window");
+            Object result = chain.proceed();
+            applySystemTransition(activity, false);
+            return result;
           }
           if (shouldAnimatePop(activity)) {
             startPop(activity);
             return null; // Real finish runs when the pop animation ends (or times out).
           }
-          if (noTransitionActive() || iosTransition()) suppressSystemTransition(activity);
+          if (noTransitionActive() || customTransition()) suppressSystemTransition(activity);
         } catch (Throwable t) {
           Log.w(TAG, "Animations pop handling failed, finishing normally", t);
           finishingAnimated.remove(activity);
@@ -479,13 +732,32 @@ final class Animations {
         if (Boolean.TRUE.equals(internalOverride.get())) return chain.proceed();
         Activity activity = (Activity) chain.getThisObject();
         if (swipeFinishing.contains(activity)) return chain.proceed(new Object[] {0, 0});
-        if (noTransitionActive()) return chain.proceed(new Object[] {0, 0});
-        if (iosTransition() && settings.animSpeedPercent > 0
-            && !isTrampoline(activity) && resolveSystemAnims(activity)) {
-          // LINE asked for its own transition; substitute the iOS system pair.
-          // Finishing => pop pair, otherwise enter pair.
-          int[] pair = systemPair(!activity.isFinishing());
-          return chain.proceed(new Object[] {pair[0], pair[1]});
+        if (iosPushSystemChat()) {
+          // 1.5.8: LINE's own override during a system-window chat
+          // enter/exit must not zero/replace our slide pair; substitute
+          // the pair for whichever direction is in flight.
+          long now = SystemClock.elapsedRealtime();
+          if (isChatActivity(activity) && now - systemChatExitAt < 2000
+              && activity.isFinishing()) {
+            resolveSystemAnims(activity);
+            int[] pair = systemPair(false);
+            return chain.proceed(new Object[] {pair[0], pair[1]});
+          }
+          if (now - systemChatEnterAt < 2000) {
+            resolveSystemAnims(activity);
+            int[] pair = systemPair(true);
+            return chain.proceed(new Object[] {pair[0], pair[1]});
+          }
+          if (isChatActivity(activity)) {
+            // Chat enter via a path that missed onActivityStarted
+            // (deeplink/notification): still slide, never hard-cut.
+            resolveSystemAnims(activity);
+            int[] pair = systemPair(activity.isFinishing() ? false : true);
+            return chain.proceed(new Object[] {pair[0], pair[1]});
+          }
+        }
+        if (noTransitionActive() || customTransition()) {
+          return chain.proceed(new Object[] {0, 0});
         }
         return chain.proceed();
       });
@@ -504,15 +776,22 @@ final class Animations {
           if (swipeFinishing.contains(activity)) {
             return chain.proceed(new Object[] {chain.getArg(0), 0, 0});
           }
-          if (noTransitionActive()) {
-            return chain.proceed(new Object[] {chain.getArg(0), 0, 0});
+          if (iosPushSystemChat()) {
+            long now = SystemClock.elapsedRealtime();
+            boolean open = Integer.valueOf(Activity.OVERRIDE_TRANSITION_OPEN)
+                .equals(chain.getArg(0));
+            if ((open && now - systemChatEnterAt < 2000)
+                || (!open && isChatActivity(activity)
+                    && now - systemChatExitAt < 2000)
+                || isChatActivity(activity)) {
+              resolveSystemAnims(activity);
+              int[] pair = systemPair(open);
+              return chain.proceed(
+                  new Object[] {chain.getArg(0), pair[0], pair[1]});
+            }
           }
-          if (iosTransition() && settings.animSpeedPercent > 0
-              && !isTrampoline(activity) && resolveSystemAnims(activity)) {
-            int type = ((Number) chain.getArg(0)).intValue();
-            // OVERRIDE_TRANSITION_OPEN=0, OVERRIDE_TRANSITION_CLOSE=1.
-            int[] pair = systemPair(type == 0);
-            return chain.proceed(new Object[] {chain.getArg(0), pair[0], pair[1]});
+          if (noTransitionActive() || customTransition()) {
+            return chain.proceed(new Object[] {chain.getArg(0), 0, 0});
           }
           return chain.proceed();
         });
@@ -633,6 +912,15 @@ final class Animations {
       animZoomExit = findAnim(res, pkg, "zoom_out", "scale_out", "fade_out_zoom",
           "popup_exit", "zoom_exit");
       boolean linePush = animPushEnter != 0 && animPushExit != 0;
+      // Framework internal slide pair (slide_in_right/slide_out_left are
+      // not public android.R.anim ids, but resolve by name) before any
+      // fade fallback, so the system path always slides.
+      if (animPushEnter == 0) {
+        animPushEnter = findAnim(res, "android", "slide_in_right");
+      }
+      if (animPushExit == 0) {
+        animPushExit = findAnim(res, "android", "slide_out_left");
+      }
       if (animPushEnter == 0) animPushEnter = android.R.anim.fade_in;
       if (animPushExit == 0) animPushExit = android.R.anim.fade_out;
       if (animPopEnter == 0) animPopEnter = android.R.anim.slide_in_left;
@@ -689,6 +977,15 @@ final class Animations {
     internalOverride.set(Boolean.TRUE);
     try {
       activity.overridePendingTransition(pair[0], pair[1]);
+      if (Build.VERSION.SDK_INT >= 34) {
+        try {
+          activity.overrideActivityTransition(
+              entering ? Activity.OVERRIDE_TRANSITION_OPEN
+                  : Activity.OVERRIDE_TRANSITION_CLOSE,
+              pair[0], pair[1]);
+        } catch (Throwable ignored) {
+        }
+      }
     } catch (Throwable ignored) {
     } finally {
       internalOverride.remove();
@@ -697,9 +994,19 @@ final class Animations {
 
   /** Falling particles pause while the system transition composites. */
   private static void pauseParticlesBriefly() {
+    pauseParticlesBriefly(null, null, null);
+  }
+
+  /**
+   * As above; when {@code kind} is non-null the frame meter also files a
+   * transition-history entry (1.5.8 system-window chat enter/exit,
+   * wait=0 -- there is no off-screen hold on that path).
+   */
+  private static void pauseParticlesBriefly(
+      String kind, String activitySimple, String mode) {
     setTransitionRunning(true);
     final int generation = ++transitionGeneration;
-    startFrameMeter(350);
+    startFrameMeter(350, kind, activitySimple, 0, mode);
     mainHandler.postDelayed(() -> {
       if (generation == transitionGeneration) setTransitionRunning(false);
     }, 500);
@@ -732,12 +1039,18 @@ final class Animations {
         try {
           Activity caller = (Activity) chain.getThisObject();
           Object arg = chain.getArg(0);
-          // Capture the list snapshot BEFORE the transition starts (0.6.5): capturing
-          // after startActivity/onPause caught the list mid-slide, so the revealed
-          // snapshot was offset/duplicated at the edges during swipe-back.
+          // 1.5.5: never capture on the tap/enter frame. The old pre-transition
+          // capture allocated a full-res bitmap and issued a PixelCopy (twice:
+          // HARDWARE refused, then ARGB) exactly while the chat decor slide
+          // needed the GPU, matching the ~50ms worst gap on enter. The swipe
+          // fallback snapshot now comes only from the settled/idle capture
+          // while the list is at rest (onActivityResumed, 700ms+); if none is
+          // fresh, swipe-back uses the dark backdrop instead of janking enter.
           if (arg instanceof Intent && isMainActivity(caller)
               && isChatDestination((Intent) arg)) {
-            captureListSnapshot(caller, true);
+            snapshotDeferredCount++;
+            snapshotLastCapture = "deferred-enter (settled snapshot "
+                + (listSnapshot != null ? "reused" : "absent, backdrop fallback") + ")";
           }
         } catch (Throwable ignored) {
         }
@@ -777,15 +1090,38 @@ final class Animations {
     }
     String lower = dest.toLowerCase();
     if (lower.contains("splash") || lower.contains("launcher")) return;
-    if (noTransitionActive()) {
-      suppressSystemTransition(caller);
+    if (isChatDestination(intent) && iosPushSystemChat()) {
+      // 1.5.8: system window slide. Set the open pair on the caller right
+      // after startActivity (documented point; caller may be the chat
+      // trampoline). No decor transform, no off-screen/stable wait.
+      // Snapshot capture stays deferred (hookStartActivity), falling
+      // particles loadshed via onPostCreate's pause.
+      systemChatEnterAt = SystemClock.elapsedRealtime();
+      resolveSystemAnims(caller);
+      applySystemTransition(caller, true);
+      resetContentTransform(caller);
+      resetDecorTransform(caller);
+      lastTransition = "enter chat ios_push system-window " + simple;
       return;
     }
-    if (!iosTransition() || settings.animSpeedPercent <= 0) return;
-    if (!resolveSystemAnims(caller)) return; // Programmatic fallback handles enter.
-    applySystemTransition(caller, true);
-    pauseParticlesBriefly();
-    lastTransition = "enter system " + settings.transitionStyle + " " + simple;
+    if (isChatDestination(intent)) {
+      // 1.5.2: chat enter runs our decor translation (see prepareEnter);
+      // suppress LINE's window transition so the two never stack. The old
+      // 1.5.1 "system transition" path was in fact suppressed to (0,0) by
+      // the override hooks whenever a custom style was picked, which read
+      // as a hard cut with no animation at all.
+      suppressSystemTransition(caller);
+      if (!noTransitionActive()) pauseParticlesBriefly();
+      // The list underneath must be at identity when revealed later.
+      resetContentTransform(caller);
+      resetDecorTransform(caller);
+      lastTransition = "enter chat " + chatEffectiveStyle() + " " + simple;
+      return;
+    }
+    if (noTransitionActive() || customTransition()) {
+      suppressSystemTransition(caller);
+      lastTransition = "enter decor " + settings.transitionStyle + " " + simple;
+    }
   }
 
   private static boolean isSplashOrLauncher(Activity activity) {
@@ -808,9 +1144,15 @@ final class Animations {
   }
 
   private static boolean shouldAnimateEnter(Activity activity) {
-    if (!iosTransition() || settings.animSpeedPercent <= 0) return false;
+    if (settings.animSpeedPercent <= 0) return false;
     if (isSplashOrLauncher(activity) || isTrampoline(activity)) return false;
     Activity previous = lastResumed.get();
+    if (isChatActivity(activity)) {
+      // Chat always animates (default degrades to iOS push) unless none.
+      if (EffectSettings.TRANSITION_NONE.equals(chatEffectiveStyle())) return false;
+    } else if (!customTransition() && !chatListClickZoom(activity, previous)) {
+      return false;
+    }
     // Cold start / return from background: no previous screen to push over.
     if (previous == null || previous == activity || previous.isFinishing()) return false;
     // Dialog-like (wrap-content) windows keep LINE's own presentation.
@@ -857,27 +1199,236 @@ final class Animations {
    * animation runs on resume, when the window is definitely visible.
    */
   private static void prepareEnter(Activity activity) {
-    View content = contentView(activity);
-    if (content == null) {
-      lastTransition = "skipped (no content) " + activity.getClass().getSimpleName();
-      return;
-    }
+    // 1.5.4: re-register overlays still in decors (onPause detach removed
+    // them from the registry) before pausing, incl. previous screen.
+    SakuraView.registerFound(decorView(activity));
+    Activity prev0 = lastResumed.get();
+    if (prev0 != null) SakuraView.registerFound(decorView(prev0));
+    setTransitionRunning(true);
+    final int prepareGeneration = transitionGeneration;
+    mainHandler.postDelayed(() -> {
+      if (transitionGeneration == prepareGeneration && !pendingEnter.contains(activity)) {
+        setTransitionRunning(false);
+      }
+    }, 1500);
     Activity previous = lastResumed.get();
     previousActivity = new WeakReference<>(previous);
-    makeWindowTransparent(activity);
-    boolean push = EffectSettings.TRANSITION_IOS_PUSH.equals(settings.transitionStyle);
-    if (push) {
-      content.setTranslationX(screenWidth(activity));
-      content.setAlpha(1f);
-    } else {
-      content.setScaleX(0.92f);
-      content.setScaleY(0.92f);
-      content.setAlpha(0f);
+    String effective = isChatActivity(activity) ? chatEffectiveStyle()
+        : chatListClickZoom(activity, previous)
+            ? EffectSettings.TRANSITION_CLICK_ZOOM : settings.transitionStyle;
+    synchronized (activityTransitionStyle) {
+      activityTransitionStyle.put(activity, effective);
     }
-    beginLayer(content);
+    makeWindowTransparent(activity);
+    if (isChatActivity(activity)) {
+      // Whole-decor translation set in onPostCreate, before the first
+      // drawn frame, even when Compose content does not exist yet:
+      // children inherit it, header included, nothing scales or fades.
+      applyChatEnterInitial(activity);
+      pendingEnter.add(activity);
+      return;
+    }
+    View content = contentView(activity);
+    if (content != null) {
+      applyEnterInitial(content, activity);
+      beginLayer(content);
+    } else {
+      // 1.5.3: Compose chat rooms often have no content child yet at
+      // onPostCreate; the old code skipped the enter entirely, which is
+      // why click-zoom never fired from the chat list. Stay pending and
+      // apply the initial transform on resume, before the first frame.
+      lastTransition = "enter deferred (no content yet) "
+          + activity.getClass().getSimpleName();
+    }
     pendingEnter.add(activity);
     // Previous-screen parallax starts together with the enter animation on resume;
     // starting it here (onPostCreate) desynced the two and read as jank.
+  }
+
+
+  // ---- 1.5.0 transition list transforms -------------------------------------
+  // Styles inspired by AwesomeNavigation, LightNavigation (13 styles),
+  // glide_transitions and FragmentAnimations (cube/flip). All run as decor
+  // transforms; rotation styles set cameraDistance so the 3D turn has depth.
+
+  private static float parallaxFrac() { return settings.parallaxPercent / 100f; }
+  private static float depthFrac() { return settings.transitionDepthPercent / 50f; }
+
+  private static int screenHeight(Activity activity) {
+    return activity.getResources().getDisplayMetrics().heightPixels;
+  }
+
+  private static void setPivot(View v, float px, float py) {
+    int w = v.getWidth() > 0 ? v.getWidth()
+        : v.getResources().getDisplayMetrics().widthPixels;
+    int h = v.getHeight() > 0 ? v.getHeight()
+        : v.getResources().getDisplayMetrics().heightPixels;
+    v.setPivotX(w * px);
+    v.setPivotY(h * py);
+    v.setCameraDistance(Math.max(w, h) * 4f);
+  }
+
+  /** Entering screen's starting transform for the picked style. */
+  private static void applyEnterInitial(View content, Activity activity) {
+    int w = screenWidth(activity);
+    int h = screenHeight(activity);
+    content.setTranslationX(0f);
+    content.setTranslationY(0f);
+    content.setScaleX(1f);
+    content.setScaleY(1f);
+    content.setAlpha(1f);
+    content.setRotationY(0f);
+    switch (styleFor(activity)) {
+      case EffectSettings.TRANSITION_IOS_PUSH:
+        content.setTranslationX(w);
+        break;
+      case EffectSettings.TRANSITION_FADE:
+        content.setAlpha(0f);
+        break;
+      case EffectSettings.TRANSITION_SCALE_FADE: {
+        // Hero morph: start scale deepens with the morph strength.
+        float start = settings.heroMorphEnabled
+            ? 1f - 0.30f * (settings.heroMorphPercent / 100f) : 0.92f;
+        content.setScaleX(start); content.setScaleY(start); content.setAlpha(0f);
+        break;
+      }
+      case EffectSettings.TRANSITION_ZOOM: {
+        float start = settings.heroMorphEnabled
+            ? 1f - 0.55f * (settings.heroMorphPercent / 100f) : 0.6f;
+        content.setScaleX(start); content.setScaleY(start);
+        break;
+      }
+      case EffectSettings.TRANSITION_CUBE:
+        setPivot(content, 0f, 0.5f);
+        content.setRotationY(70f * depthFrac());
+        content.setTranslationX(w * 0.55f);
+        break;
+      case EffectSettings.TRANSITION_FLIP:
+        setPivot(content, 0.5f, 0.5f);
+        content.setRotationY(90f * depthFrac());
+        content.setAlpha(0f);
+        break;
+      case EffectSettings.TRANSITION_DOOR:
+        setPivot(content, 0f, 0.5f);
+        content.setRotationY(-70f * depthFrac());
+        break;
+      case EffectSettings.TRANSITION_STACK: {
+        float start = 1f - 0.05f * depthFrac();
+        content.setTranslationY(h * 0.12f);
+        content.setScaleX(start); content.setScaleY(start); content.setAlpha(0f);
+        break;
+      }
+      case EffectSettings.TRANSITION_BOTTOM:
+        content.setTranslationY(h);
+        break;
+      case EffectSettings.TRANSITION_CLICK_ZOOM: {
+        float[] origin = clickZoomOriginFor(activity);
+        setPivot(content, origin[0], origin[1]);
+        float start = clickZoomStart();
+        content.setScaleX(start); content.setScaleY(start);
+        content.setAlpha(0f);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private static float[] clickZoomOriginFor(Activity activity) {
+    synchronized (clickZoomOrigins) {
+      float[] origin = clickZoomOrigins.get(activity);
+      if (origin == null) {
+        // Fresh tap (within 2s) wins; otherwise centre.
+        origin = SystemClock.elapsedRealtime() - tapOriginAt < 2000
+            ? new float[] {tapOriginX, tapOriginY}
+            : new float[] {0.5f, 0.5f};
+        clickZoomOrigins.put(activity, origin);
+      }
+      return origin;
+    }
+  }
+
+  private static float clickZoomStart() {
+    float start = settings.clickZoomStartPercent / 100f;
+    // Degraded frames: start closer to full size (less area to composite).
+    return start + (1f - start) * (1f - effectDegrade) * 0.6f;
+  }
+
+  /** Previous screen's target while the new one enters (parallax / recede). */
+  private static void animatePreviousForEnter(Activity previous, String enterStyle) {
+    // New 1.5.1 flash fix: never transform the screen underneath. Parallax/
+    // scale/dim on the chat list forced its Compose rows (avatars) through
+    // a hardware layer, so avatars vanished and reappeared, and any leftover
+    // transform flashed when swipe-back revealed the list live. The entering
+    // screen animates over a still, identity-transformed list instead.
+    resetContentTransform(previous);
+    View content = contentView(previous);
+    if (content != null) endLayer(content);
+  }
+
+  /** Previous screen's starting transform when a pop reveals it again. */
+  private static void applyPreviousPopInitial(
+      View prevContent, Activity previous, String popStyle) {
+    // Revealed screen starts at identity (see animatePreviousForEnter):
+    // no parallax/dim to restore, so no resume-time flash or jump.
+    prevContent.animate().cancel();
+    prevContent.setTranslationX(0f);
+    prevContent.setTranslationY(0f);
+    prevContent.setScaleX(1f);
+    prevContent.setScaleY(1f);
+    prevContent.setAlpha(1f);
+    prevContent.setRotationY(0f);
+  }
+
+  /** Departing screen's pop target (reverse of enter). */
+  private static void applyPopTarget(ViewPropertyAnimator anim, Activity activity) {
+    int w = screenWidth(activity);
+    int h = screenHeight(activity);
+    View content = contentView(activity);
+    switch (styleFor(activity)) {
+      case EffectSettings.TRANSITION_IOS_PUSH:
+        anim.translationX(w);
+        break;
+      case EffectSettings.TRANSITION_FADE:
+        anim.alpha(0f);
+        break;
+      case EffectSettings.TRANSITION_SCALE_FADE:
+        anim.scaleX(0.92f).scaleY(0.92f).alpha(0f);
+        break;
+      case EffectSettings.TRANSITION_ZOOM:
+        anim.scaleX(0.6f).scaleY(0.6f);
+        break;
+      case EffectSettings.TRANSITION_CUBE:
+        if (content != null) setPivot(content, 1f, 0.5f);
+        anim.rotationY(-70f * depthFrac()).translationX(w * 0.55f);
+        break;
+      case EffectSettings.TRANSITION_FLIP:
+        if (content != null) setPivot(content, 0.5f, 0.5f);
+        anim.rotationY(-90f * depthFrac()).alpha(0f);
+        break;
+      case EffectSettings.TRANSITION_DOOR:
+        if (content != null) setPivot(content, 1f, 0.5f);
+        anim.rotationY(70f * depthFrac());
+        break;
+      case EffectSettings.TRANSITION_STACK:
+        anim.translationY(h * 0.12f).scaleX(0.95f).scaleY(0.95f).alpha(0f);
+        break;
+      case EffectSettings.TRANSITION_BOTTOM:
+        anim.translationY(h);
+        break;
+      case EffectSettings.TRANSITION_CLICK_ZOOM: {
+        if (content != null) {
+          float[] origin = clickZoomOriginFor(activity);
+          setPivot(content, origin[0], origin[1]);
+        }
+        float start = clickZoomStart();
+        anim.scaleX(start).scaleY(start).alpha(0f);
+        break;
+      }
+      default:
+        anim.alpha(0f);
+        break;
+    }
   }
 
   private static void makeWindowTransparent(Activity activity) {
@@ -956,8 +1507,51 @@ final class Animations {
     SakuraView.setTransitionPaused(running);
   }
 
+  private static void recordTransitionHistory(
+      String kind, String activitySimple, long waitMs, long worstGapMs, int frames) {
+    recordTransitionHistory(kind, activitySimple, waitMs, worstGapMs, frames, "decor");
+  }
+
+  private static void recordTransitionHistory(
+      String kind, String activitySimple, long waitMs, long worstGapMs, int frames,
+      String mode) {
+    synchronized (transitionHistory) {
+      transitionHistorySeq++;
+      transitionHistory.addLast("#" + transitionHistorySeq + " " + kind + " "
+          + activitySimple + " wait=" + waitMs + "ms worst=" + worstGapMs
+          + "ms frames=" + frames + " mode=" + mode);
+      while (transitionHistory.size() > TRANSITION_HISTORY_MAX) {
+        transitionHistory.removeFirst();
+      }
+    }
+  }
+
+  private static String transitionHistoryText() {
+    synchronized (transitionHistory) {
+      if (transitionHistory.isEmpty()) return "none";
+      return String.join(" | ", transitionHistory);
+    }
+  }
+
   /** Counts frames + worst frame gap during a transition for the diagnostics page. */
   private static void startFrameMeter(final long durationMs) {
+    startFrameMeter(durationMs, null, null, 0);
+  }
+
+  /**
+   * As above; when {@code kind} is non-null the completed meter also
+   * files one entry into the transition-history ring. The generic
+   * particle-pause meter passes null so it cannot pollute the ring.
+   */
+  private static void startFrameMeter(
+      final long durationMs, final String kind, final String activitySimple,
+      final long waitMs) {
+    startFrameMeter(durationMs, kind, activitySimple, waitMs, "decor");
+  }
+
+  private static void startFrameMeter(
+      final long durationMs, final String kind, final String activitySimple,
+      final long waitMs, final String mode) {
     final long start = System.nanoTime();
     final long[] last = {start};
     final int[] frames = {0};
@@ -975,36 +1569,24 @@ final class Animations {
         } else {
           lastTransitionFrames = frames[0] + " frames / " + elapsedMs
               + "ms, worst gap " + worstGapMs[0] + "ms";
+          if (kind != null) {
+            recordTransitionHistory(
+                kind, activitySimple, waitMs, worstGapMs[0], frames[0], mode);
+          }
+          // Frame guard: a janky transition shrinks the next effect;
+          // clean ones restore it gradually. Smoothness first.
+          if (settings.scrollFrameGuard) {
+            if (worstGapMs[0] > 34) {
+              effectDegrade = Math.max(0.2f, effectDegrade * 0.6f);
+            } else if (worstGapMs[0] < 20) {
+              effectDegrade = Math.min(1f, effectDegrade + 0.1f);
+            }
+          } else {
+            effectDegrade = 1f;
+          }
         }
       }
     });
-  }
-
-  private static void animatePreviousForEnter(Activity previous, boolean push) {
-    try {
-      View content = contentView(previous);
-      if (content == null) return;
-      long duration = transitionDuration(push ? PUSH_BASE_MS : ZOOM_BASE_MS);
-      beginLayer(content);
-      content.animate().cancel();
-      if (push) {
-        // 20% parallax, no full-screen dim overlay: the dim view was a second
-        // full-screen alpha-blended layer redrawn every frame (pure overdraw).
-        content.animate()
-            .translationX(-screenWidth(previous) * 0.20f)
-            .setDuration(duration)
-            .setInterpolator(IOS_CURVE)
-            .start();
-      } else {
-        content.animate()
-            .scaleX(0.97f).scaleY(0.97f)
-            .setDuration(duration)
-            .setInterpolator(IOS_CURVE)
-            .start();
-      }
-    } catch (Throwable t) {
-      Log.w(TAG, "Animations previous-screen parallax failed", t);
-    }
   }
 
   /** Removes any dim overlay left by older versions; we no longer create one. */
@@ -1021,26 +1603,160 @@ final class Animations {
   }
 
   private static void runEnterAnimation(Activity activity) {
-    // Wait one vsync so the entering screen's first composition/layout (chat history
-    // load is heavy) does not compete with the first transition frames. The content is
-    // already transformed off-screen, so the previous screen simply holds for a frame.
+    if (isChatActivity(activity)) {
+      waitForChatFirstFrame(activity);
+      return;
+    }
+    // Wait one vsync so the entering screen's first composition/layout does
+    // not compete with the first transition frames. The content is already
+    // transformed off-screen, so the previous screen simply holds a frame.
     Choreographer.getInstance().postFrameCallback(frameTime -> startEnterNow(activity));
   }
 
+  /**
+   * 1.5.7: chat enter timing. 1.5.6 waited only for the first drawn
+   * frame; device evidence then showed firstFrameMs=27 and waitMs=
+   * 34-41 with timeout=false, yet the slide still hit 49/83ms worst
+   * gaps, and the user reports the first tap on each chat lags while
+   * the 2nd/3rd are smooth. So the first frame existing is not the
+   * content being loaded: the cold-load burst (messages/images) runs
+   * AFTER it, during the slide. The decor now stays off-screen (list
+   * visible underneath, no black frame) until content exists, is laid
+   * out, first pre-draw fired, AND frame cadence is stable -- several
+   * consecutive frame gaps at/under CHAT_ENTER_STABLE_GAP_MS counted
+   * only after that first frame, plus a short minimum hold so the
+   * burst has a chance to manifest and reset the streak. A burst gap
+   * resets the streak, so a cold chat slides only once the burst has
+   * passed; a warm chat has no burst and passes at the minimum hold.
+   * Cap ~350ms so a slow chat never reads as a hang; loadshed
+   * (starfield/overlay paused), opaque root and deferred snapshot
+   * capture all hold during the wait, exactly as in 1.5.6.
+   */
+  private static void waitForChatFirstFrame(Activity activity) {
+    final int generation = ++enterWaitGeneration;
+    final long waitStart = SystemClock.elapsedRealtime();
+    final long[] firstFrameAt = {0};
+    final boolean[] preDrawSeen = {false};
+    final boolean[] listenerArmed = {false};
+    // 1.5.7 cadence-stability state (see method doc).
+    final long[] lastFrameNanos = {0};
+    final int[] stableStreak = {0};
+    final long[] worstWaitGapMs = {0};
+    final int[] waitFrames = {0};
+    View decor = decorView(activity);
+    SakuraView.registerFound(decor);
+    Activity prev = previousActivity.get();
+    if (prev != null) SakuraView.registerFound(decorView(prev));
+    ensureOpaqueContentRoot(activity);
+    setTransitionRunning(true);
+    if (decor != null) beginLayer(decor);
+    Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
+      @Override
+      public void doFrame(long frameTimeNanos) {
+        if (generation != enterWaitGeneration) return;
+        waitFrames[0]++;
+        if (lastFrameNanos[0] != 0) {
+          long gapMs = (frameTimeNanos - lastFrameNanos[0]) / 1_000_000L;
+          if (gapMs > worstWaitGapMs[0]) worstWaitGapMs[0] = gapMs;
+          // Only gaps after the first drawn frame count toward
+          // stability: smooth frames before it say nothing about the
+          // cold-load burst that follows it, and the gap spanning the
+          // first draw itself must not count as stable either.
+          if (preDrawSeen[0] && gapMs <= CHAT_ENTER_STABLE_GAP_MS) {
+            stableStreak[0]++;
+          } else {
+            stableStreak[0] = 0;
+          }
+        }
+        lastFrameNanos[0] = frameTimeNanos;
+        if (activity.isFinishing() || activity.isDestroyed()) {
+          lastEnterWait = "aborted (finishing)";
+          setTransitionRunning(false);
+          return;
+        }
+        View d = decorView(activity);
+        if (d != null && !listenerArmed[0]) {
+          ViewTreeObserver observer = d.getViewTreeObserver();
+          if (observer.isAlive()) {
+            listenerArmed[0] = true;
+            observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+              @Override
+              public boolean onPreDraw() {
+                if (!preDrawSeen[0]) {
+                  preDrawSeen[0] = true;
+                  firstFrameAt[0] = SystemClock.elapsedRealtime();
+                }
+                ViewTreeObserver o = d.getViewTreeObserver();
+                if (o.isAlive()) o.removeOnPreDrawListener(this);
+                return true;
+              }
+            });
+            d.invalidate();
+          }
+        }
+        View content = contentView(activity);
+        boolean contentReady = content != null
+            && content.getWidth() > 0 && content.getHeight() > 0;
+        long waitedMs = SystemClock.elapsedRealtime() - waitStart;
+        boolean ready = preDrawSeen[0] && contentReady
+            && waitedMs >= CHAT_ENTER_MIN_HOLD_MS
+            && stableStreak[0] >= CHAT_ENTER_STABLE_FRAMES;
+        if (ready || waitedMs >= CHAT_ENTER_WAIT_TIMEOUT_MS) {
+          lastEnterWait = "waitMs=" + waitedMs
+              + " firstFrameMs=" + (firstFrameAt[0] == 0 ? -1
+                  : firstFrameAt[0] - waitStart)
+              + " timeout=" + !ready
+              + " reason=" + (ready ? "stable" : "cap")
+              + " stable=" + stableStreak[0] + "/" + CHAT_ENTER_STABLE_FRAMES
+              + " worstWaitGap=" + worstWaitGapMs[0] + "ms"
+              + " waitFrames=" + waitFrames[0]
+              + " contentReady=" + contentReady
+              + " preDraw=" + preDrawSeen[0];
+          synchronized (enterWaitMsByActivity) {
+            enterWaitMsByActivity.put(activity, waitedMs);
+          }
+          // Slide on the next vsync so the first drawn frame is presented
+          // before translation starts (frame meter starts in
+          // startChatEnterNow, so worst gap measures the slide only).
+          Choreographer.getInstance().postFrameCallback(
+              t -> {
+                if (generation == enterWaitGeneration
+                    && !activity.isFinishing() && !activity.isDestroyed()) {
+                  startChatEnterNow(activity);
+                }
+              });
+          return;
+        }
+        Choreographer.getInstance().postFrameCallback(this);
+      }
+    });
+  }
+
+  /** Chat enter duration: Telegram 200-250ms band after global speed. */
+  private static long chatEnterDuration() {
+    long scaled = transitionDuration(pushBaseMs());
+    if (scaled <= 0) return 0;
+    return Math.max(180, Math.min(250, scaled));
+  }
+
   private static void startEnterNow(Activity activity) {
+    if (isChatActivity(activity)) {
+      startChatEnterNow(activity);
+      return;
+    }
     View content = contentView(activity);
     if (content == null) {
+      setTransitionRunning(false);
       resetContentTransform(activity);
       return;
     }
-    boolean push = EffectSettings.TRANSITION_IOS_PUSH.equals(settings.transitionStyle);
-    long duration = transitionDuration(push ? PUSH_BASE_MS : ZOOM_BASE_MS);
+    long duration = transitionDuration(pushBaseMs());
     final int generation = ++transitionGeneration;
     setTransitionRunning(true);
-    startFrameMeter(duration);
+    startFrameMeter(duration, "enter", activity.getClass().getSimpleName(), 0);
     Activity previous = previousActivity.get();
     if (previous != null && previous != activity && !previous.isFinishing()) {
-      animatePreviousForEnter(previous, push);
+      animatePreviousForEnter(previous, styleFor(activity));
     }
     beginLayer(content);
     content.animate().cancel();
@@ -1050,35 +1766,122 @@ final class Animations {
       resetContentTransform(activity);
       endLayer(content);
       if (previous != null) {
+        // 1.5.3: never leave the screen underneath parallaxed/dimmed.
+        // Swipe-back reveals it live; a leftover transform was restored
+        // with an animation on resume and read as a list flash/jump.
+        // Pop re-applies its initial transform, so resetting is safe.
+        resetContentTransform(previous);
         View prevContent = contentView(previous);
         if (prevContent != null) endLayer(prevContent);
       }
       restoreWindowBg(activity);
     };
-    if (push) {
-      if (content.getTranslationX() == 0f) content.setTranslationX(screenWidth(activity));
-      content.animate()
-          .translationX(0f)
-          .setDuration(duration)
-          .setInterpolator(IOS_CURVE)
-          .withEndAction(end)
-          .start();
-    } else {
-      content.animate()
-          .scaleX(1f).scaleY(1f).alpha(1f)
-          .setDuration(duration)
-          .setInterpolator(ZOOM_SPRING)
-          .withEndAction(end)
-          .start();
-    }
+    boolean springy = EffectSettings.TRANSITION_SCALE_FADE.equals(styleFor(activity))
+        || EffectSettings.TRANSITION_ZOOM.equals(styleFor(activity))
+        || EffectSettings.TRANSITION_CLICK_ZOOM.equals(styleFor(activity))
+        || EffectSettings.TRANSITION_STACK.equals(styleFor(activity));
+    content.animate()
+        .translationX(0f).translationY(0f)
+        .scaleX(1f).scaleY(1f).alpha(1f).rotationY(0f)
+        .setDuration(duration)
+        .setInterpolator(springy ? Motion.snappy() : IOS_CURVE)
+        .withEndAction(end)
+        .start();
     // Safety: never leave a screen transformed or particles paused if interrupted.
     mainHandler.postDelayed(() -> {
       if (generation == transitionGeneration) {
         setTransitionRunning(false);
-        if (!activity.isFinishing()) {
+        if (!activity.isFinishing() && !swipeDragging && !swipeCompleting
+            && !swipeFinishing.contains(activity)) {
           resetContentTransform(activity);
           endLayer(content);
           restoreWindowBg(activity);
+        }
+      }
+    }, duration + 400);
+  }
+
+  /** Chat enter: decor slides in over the still, identity list. */
+  private static void startChatEnterNow(Activity activity) {
+    View decor = decorView(activity);
+    // 1.5.5: the snapshot layer belongs to swipe-back only. A leftover
+    // snapshot view in this decor (interrupted swipe/cleanup race) would
+    // sit under the sliding chat and read as list/chat overlap on enter.
+    if (!swipeDragging && !swipeCompleting && swipeSnapshotView != null
+        && swipeSnapshotView.getParent() == decor) {
+      ((ViewGroup) decor).removeView(swipeSnapshotView);
+      endLayer(swipeSnapshotView);
+      swipeSnapshotView = null;
+      snapshotLastCapture = "leftover snapshot layer removed on enter";
+    }
+    SakuraView.registerFound(decor);
+    Activity prev1 = previousActivity.get();
+    if (prev1 != null) SakuraView.registerFound(decorView(prev1));
+    ensureOpaqueContentRoot(activity);
+    if (decor == null) {
+      resetDecorTransform(activity);
+      return;
+    }
+    // Re-assert the initial transform synchronously if resume raced us;
+    // it is already off-screen, so this cannot flash.
+    if (decor.getTranslationX() == 0f && decor.getTranslationY() == 0f
+        && !activity.isFinishing()) {
+      applyChatEnterInitial(activity);
+    }
+    // 1.5.6: Telegram band 200-250ms after global speed (300ms base at
+    // 120% = 250ms), Decelerate(1.5) instead of the iOS bezier.
+    long duration = chatEnterDuration();
+    final int generation = ++transitionGeneration;
+    setTransitionRunning(true);
+    long enterWaitMs;
+    synchronized (enterWaitMsByActivity) {
+      Long waited = enterWaitMsByActivity.remove(activity);
+      enterWaitMs = waited != null ? waited : 0;
+    }
+    startFrameMeter(
+        duration, "enter", activity.getClass().getSimpleName(), enterWaitMs);
+    Activity previous = previousActivity.get();
+    if (previous != null && previous != activity && !previous.isFinishing()) {
+      resetContentTransform(previous);
+      resetDecorTransform(previous);
+      View prevContent = contentView(previous);
+      if (prevContent != null) endLayer(prevContent);
+    }
+    // 1.5.3: decor translation on a hardware layer = GPU render-node
+    // transform; without it every frame could redraw the Compose tree.
+    beginLayer(decor);
+    decor.animate().cancel();
+    Runnable end = () -> {
+      if (generation != transitionGeneration) return;
+      setTransitionRunning(false);
+      endLayer(decor);
+      resetDecorTransform(activity);
+      resetContentTransform(activity);
+      if (!"translucent".equals(translucentState.get(activity))) {
+        restoreWindowBg(activity);
+      }
+      if (previous != null && previous != activity) {
+        resetContentTransform(previous);
+        resetDecorTransform(previous);
+      }
+    };
+    decor.animate()
+        .translationX(0f).translationY(0f)
+        .setDuration(duration)
+        .setInterpolator(CHAT_ENTER_CURVE)
+        .withEndAction(end)
+        .start();
+    mainHandler.postDelayed(() -> {
+      if (generation == transitionGeneration) {
+        setTransitionRunning(false);
+        if (!activity.isFinishing() && !swipeDragging && !swipeCompleting
+            && !swipeFinishing.contains(activity)) {
+          endLayer(decor);
+          resetDecorTransform(activity);
+          resetContentTransform(activity);
+          if (!"translucent".equals(translucentState.get(activity))) {
+            restoreWindowBg(activity);
+          }
         }
       }
     }, duration + 400);
@@ -1094,43 +1897,34 @@ final class Animations {
       content.setScaleX(1f);
       content.setScaleY(1f);
       content.setAlpha(1f);
+      content.setRotationY(0f);
     } catch (Throwable ignored) {
     }
   }
 
   /** Undoes parallax/dim on a screen that becomes visible again (pop reveal / abort). */
   private static void restorePrevious(Activity activity, boolean animate) {
-    try {
-      View content = contentView(activity);
-      if (content != null) {
-        boolean transformed = content.getTranslationX() != 0f
-            || content.getScaleX() != 1f || content.getAlpha() != 1f;
-        if (!transformed) {
-          removeDim(activity);
-          return;
-        }
-        if (animate && iosTransition() && settings.animSpeedPercent > 0) {
-          long duration = transitionDuration(PUSH_BASE_MS);
-          content.animate().cancel();
-          content.animate()
-              .translationX(0f).scaleX(1f).scaleY(1f).alpha(1f)
-              .setDuration(duration)
-              .setInterpolator(IOS_CURVE)
-              .withEndAction(() -> endLayer(content))
-              .start();
-          removeDim(activity);
-        } else {
-          resetContentTransform(activity);
-          endLayer(content);
-          removeDim(activity);
-        }
-      }
-    } catch (Throwable ignored) {
-    }
+    // Always instant: animating the revealed screen back from a leftover
+    // transform was itself the visible list flash/jump on return.
+    resetContentTransform(activity);
+    View content = contentView(activity);
+    if (content != null) endLayer(content);
+    removeDim(activity);
   }
 
   private static boolean shouldAnimatePop(Activity activity) {
-    if (!iosTransition() || settings.animSpeedPercent <= 0) return false;
+    if (settings.animSpeedPercent <= 0) return false;
+    if (isChatActivity(activity)) {
+      // Chat pop: decor slides back out (translation only, no shrink).
+      // Swipe-back keeps its own gesture and atomic finish.
+      if (EffectSettings.TRANSITION_NONE.equals(chatEffectiveStyle())) return false;
+      synchronized (activityTransitionStyle) {
+        activityTransitionStyle.put(activity, chatEffectiveStyle());
+      }
+    } else if (!customTransition()
+        && !EffectSettings.TRANSITION_CLICK_ZOOM.equals(styleFor(activity))) {
+      return false;
+    }
     if (finishAllowed.contains(activity) || finishingAnimated.contains(activity)) return false;
     if (isSplashOrLauncher(activity) || isTrampoline(activity)) return false;
     Activity previous = previousActivity.get();
@@ -1145,12 +1939,11 @@ final class Animations {
    * guarantees the finish always happens even if the animator never ends.
    */
   private static void startPop(Activity activity) {
-    lastTransition = "pop " + settings.transitionStyle + " "
+    lastTransition = "pop " + styleFor(activity) + " "
         + activity.getClass().getSimpleName();
     finishingAnimated.add(activity);
     Activity previous = previousActivity.get();
-    boolean push = EffectSettings.TRANSITION_IOS_PUSH.equals(settings.transitionStyle);
-    long duration = transitionDuration(push ? PUSH_BASE_MS : ZOOM_BASE_MS);
+    long duration = transitionDuration(pushBaseMs());
     makeWindowTransparent(activity);
     suppressSystemTransition(activity);
     if (previous != null) {
@@ -1158,33 +1951,54 @@ final class Animations {
       try {
         View prevContent = contentView(previous);
         if (prevContent != null) {
-          if (push) prevContent.setTranslationX(-screenWidth(previous) * 0.20f);
-          else {
-            prevContent.setScaleX(0.97f);
-            prevContent.setScaleY(0.97f);
-          }
+          applyPreviousPopInitial(prevContent, previous, styleFor(activity));
           beginLayer(prevContent);
         }
       } catch (Throwable ignored) {
       }
       restorePrevious(previous, true);
     }
-    View content = contentView(activity);
     Runnable complete = () -> completePop(activity);
+    if (isChatActivity(activity)) {
+      View decor = decorView(activity);
+      if (decor == null) {
+        complete.run();
+        return;
+      }
+      SakuraView.registerFound(decor);
+      if (previous != null) SakuraView.registerFound(decorView(previous));
+      ensureOpaqueContentRoot(activity);
+      setTransitionRunning(true);
+      startFrameMeter(duration, "exit", activity.getClass().getSimpleName(), 0);
+      beginLayer(decor);
+      decor.animate().cancel();
+      ViewPropertyAnimator animator = decor.animate()
+          .setDuration(duration)
+          .setInterpolator(IOS_CURVE)
+          .withEndAction(complete);
+      if (EffectSettings.TRANSITION_BOTTOM.equals(styleFor(activity))) {
+        animator.translationY(screenHeight(activity));
+      } else {
+        animator.translationX(screenWidth(activity));
+      }
+      animator.start();
+      mainHandler.postDelayed(complete, Math.min(POP_TIMEOUT_MS, duration + 400));
+      return;
+    }
+    View content = contentView(activity);
     if (content == null) {
       complete.run();
       return;
     }
     setTransitionRunning(true);
-    startFrameMeter(duration);
+    startFrameMeter(duration, "exit", activity.getClass().getSimpleName(), 0);
     beginLayer(content);
     content.animate().cancel();
     ViewPropertyAnimator animator = content.animate()
         .setDuration(duration)
         .setInterpolator(IOS_CURVE)
         .withEndAction(complete);
-    if (push) animator.translationX(screenWidth(activity));
-    else animator.scaleX(0.92f).scaleY(0.92f).alpha(0f);
+    applyPopTarget(animator, activity);
     animator.start();
     mainHandler.postDelayed(complete, Math.min(POP_TIMEOUT_MS, duration + 400));
   }
@@ -1192,6 +2006,8 @@ final class Animations {
   private static void completePop(Activity activity) {
     if (!finishingAnimated.remove(activity)) return; // Already completed.
     setTransitionRunning(false);
+    View decor = decorView(activity);
+    if (decor != null) endLayer(decor);
     finishAllowed.add(activity);
     try {
       suppressSystemTransition(activity);
@@ -1208,7 +2024,17 @@ final class Animations {
   private static void onActivityResumed(Activity activity) {
     if (isTrampoline(activity)) return; // Forwards and finishes; not a real screen.
     Activity previousResumed = lastResumed.get();
-    boolean swipeReturn = isMainActivity(activity) && hasPendingReturnCover();
+    boolean swipeReturn = isMainActivity(activity)
+        && (hasPendingReturnCover() || swipeCompleting
+            || !swipeFinishing.isEmpty()
+            || (swipeReturnPendingAt != 0
+                && SystemClock.elapsedRealtime() - swipeReturnPendingAt < 2500));
+    if (isMainActivity(activity)) {
+      View decor = activity.getWindow() != null
+          ? activity.getWindow().peekDecorView() : null;
+      if (decor != null) mainDecor = new WeakReference<>(decor);
+      if (swipeReturn) swipeReturnPendingAt = 0;
+    }
     if (previousResumed != null && previousResumed != activity
         && !pendingEnter.contains(activity)) {
       // Returning to an existing screen (pop reveal or tab/task switch): make sure no
@@ -1250,25 +2076,33 @@ final class Animations {
       // exists even if the pre-transition capture races the tap. Async PixelCopy
       // full resolution; skipped if the user already left the list.
       if (settings.swipeBack && !translucentSwipeProven) {
-        mainHandler.postDelayed(() -> {
-          try {
-            if (lastResumed.get() == activity && !activity.isFinishing()) {
-              captureListSnapshot(activity, false);
-            }
-          } catch (Throwable ignored) {
-          }
-        }, coverShown ? 950 : 700);
+        scheduleSettledSnapshot(activity, coverShown ? 950 : 700, 0);
       }
     }
     if (pendingEnter.remove(activity)) {
-      lastTransition = "enter " + settings.transitionStyle + " "
+      lastTransition = "enter " + styleFor(activity) + " "
           + activity.getClass().getSimpleName();
+      if (isChatActivity(activity)) {
+        // Decor initial transform synchronously on resume, before the
+        // first drawn frame (already set in onPostCreate; re-assert).
+        applyChatEnterInitial(activity);
+      } else {
+        // Content may only exist now (Compose): apply the initial
+        // transform synchronously on resume, before the first drawn frame.
+        View enterContent = contentView(activity);
+        if (enterContent != null) {
+          applyEnterInitial(enterContent, activity);
+          beginLayer(enterContent);
+        }
+      }
       runEnterAnimation(activity);
     }
     if (EffectSettings.MESSAGE_IOS_BOUNCE.equals(settings.messageAnim)
         && isChatActivity(activity)) {
       attachMessageObserver(activity);
     }
+    // List-scroll effects removed in new 1.5.1 (1.5.0 base): no observer,
+    // no per-scroll transforms, scrolling stays stock-smooth.
     if (settings.bottomNavBounce && !isChatActivity(activity)) {
       View decor = activity.getWindow() != null ? activity.getWindow().peekDecorView() : null;
       long navDelay = 600 + returnWorkDeferDelayMs();
@@ -1303,7 +2137,7 @@ final class Animations {
   private static WeakReference<Activity> lastChatActivity = new WeakReference<>(null);
   // Decor background saved before translucent conversion, for opaque restore.
   private static final Map<Activity, Drawable> savedDecorBg = new WeakHashMap<>();
-  // Release-animator watchdog generation (see animateSwipeRelease).
+  // Release-animator watchdog generation (see animateSwipeSpring).
   private static int swipeReleaseGeneration;
   private static boolean swipeCleanupInProgress;
   private static WeakReference<Activity> swipeActivity = new WeakReference<>(null);
@@ -1326,7 +2160,8 @@ final class Animations {
   // 0.6.6: every decor child except snapshot/shadow/overlay moves as one group
   // (header may be a separate decor child from the content root).
   private static final java.util.List<View> swipeMovingViews = new ArrayList<>();
-  private static final java.util.List<Float> swipeMovingOrigTx = new ArrayList<>();
+  // Primitive array: no Float unboxing on the per-frame drag path (1.5.2).
+  private static float[] swipeMovingOrigTx = new float[16];
   private static volatile int swipeDecorWidth;
   private static volatile int swipeDecorHeight;
   private static View swipeBackdrop;
@@ -1350,6 +2185,15 @@ final class Animations {
   private static volatile int snapshotFrameTop;
   private static volatile int snapshotFrameWidth;
   private static volatile int snapshotFrameHeight;
+  // 1.5.5 snapshot-capture diagnostics: when/why the last capture ran, how
+  // long request->callback took, and how many enter-time captures were
+  // deferred off the transition. PixelCopy into HARDWARE is refused on the
+  // test device (cfg stayed ARGB_8888), so remember that and copy once.
+  private static volatile String snapshotLastCapture = "none";
+  private static volatile long snapshotLastDurationMs = -1;
+  private static volatile int snapshotDeferredCount;
+  private static volatile int snapshotCaptureCount;
+  private static volatile boolean snapshotHardwareUnsupported;
   // Drag smoothness (0.6.5): coalesce MOVE updates to one per vsync, frame-meter the
   // drag+release, and drive release with a single animator for all layers.
   private static volatile String lastSwipeFrames = "n/a";
@@ -1366,6 +2210,12 @@ final class Animations {
   private static float swipePendingDx;
   private static boolean swipeFrameScheduled;
   private static ValueAnimator swipeReleaseAnimator;
+  // Live spring state for interruptible snap-back (1.3.0): grabbing the chat
+  // mid-spring continues from this position/velocity with no jump.
+  private static float swipeSpringTx;
+  private static float swipeSpringVelocity;
+  private static float swipePreservedVelocity;
+  private static long swipeInterruptAtElapsed;
   private static long swipeMeterStartNanos;
   private static long swipeMeterLastNanos;
   private static int swipeMeterFrames;
@@ -1478,7 +2328,12 @@ final class Animations {
   private static void ensureOpaqueContentRoot(Activity activity) {
     try {
       View root = swipeRootView(activity);
-      if (root == null || root.getBackground() != null) return;
+      if (root == null) return;
+      if (root.getBackground() instanceof ColorDrawable
+          && ((ColorDrawable) root.getBackground()).getColor() == Color.TRANSPARENT) {
+        root.setBackground(null);
+      }
+      if (root.getBackground() != null) return;
       Window window = activity.getWindow();
       View decor = window != null ? window.peekDecorView() : null;
       Drawable bg = decor != null ? decor.getBackground() : null;
@@ -1625,17 +2480,11 @@ final class Animations {
         Activity activity = (Activity) chain.getThisObject();
         MotionEvent event = (MotionEvent) chain.getArg(0);
         try {
-          // 0.8.1 observers (never consume): AI-translate long-press in chat,
-          // page re-detection after a bottom-tab tap on the main activity.
-          // Fast filter first (0.9.5): MOVE floods only matter to the translate
-          // observer, and only when it is enabled; everything else is decided
-          // by action + touch coordinates before any classification/scan work.
+          // Page re-detection after a bottom-tab tap on the main activity.
           int action = event.getActionMasked();
-          if (action != MotionEvent.ACTION_MOVE || settings.translateEnabled) {
+          if (action == MotionEvent.ACTION_UP) {
             classifyTouchActivity(activity);
-            if (touchClassIsChat) {
-              if (settings.translateEnabled) Translate.onTouch(activity, event, settings);
-            } else if (action == MotionEvent.ACTION_UP && touchClassIsMainName) {
+            if (!touchClassIsChat && touchClassIsMainName) {
               // Coordinate filter: only a touch-up in the bottom tab strip
               // (same 0.82-height zone ChatFolders uses for tab labels) can be
               // a tab tap; list taps/scroll releases no longer trigger a scan.
@@ -1647,6 +2496,10 @@ final class Animations {
           }
         } catch (Throwable ignored) {
           // observers must never break dispatch
+        }
+        try {
+          observeTapAndScroll(activity, event);
+        } catch (Throwable ignored) {
         }
         try {
           Boolean consumed = handleSwipeTouch(activity, event, chain);
@@ -1667,6 +2520,17 @@ final class Animations {
       viewDispatch.setAccessible(true);
       module.hook(viewDispatch).intercept(chain -> {
         Object self = chain.getThisObject();
+        if (self == mainDecor.get() && self instanceof View) {
+          // Chat-list taps: record the tapped-row origin even if
+          // MainActivity overrides dispatchTouchEvent without super.
+          Activity main = lastResumed.get();
+          if (main != null && isMainActivity(main)) {
+            try {
+              observeTapAndScroll(main, (MotionEvent) chain.getArg(0));
+            } catch (Throwable ignored) {
+            }
+          }
+        }
         if (self == swipeDecor.get() && self instanceof View) {
           Activity activity = swipeActivity.get();
           if (activity == null) activity = lastResumed.get();
@@ -1748,6 +2612,29 @@ final class Animations {
     float density = touchDensity;
     switch (action) {
       case MotionEvent.ACTION_DOWN: {
+        // 1.3.0 interruptible snap-back: grab during the spring and keep
+        // going from its exact position/velocity; layers stay in place.
+        if (swipeReleaseAnimator != null && !swipeCompleting
+            && swipeActivity.get() == activity && swipeContent != null) {
+          float tx = swipeSpringTx;
+          swipePreservedVelocity = swipeSpringVelocity;
+          swipeInterruptAtElapsed = SystemClock.elapsedRealtime();
+          swipeReleaseGeneration++; // disarm end action + watchdog
+          ValueAnimator animator = swipeReleaseAnimator;
+          swipeReleaseAnimator = null;
+          try { animator.cancel(); } catch (Throwable ignored) {}
+          swipeDragging = true;
+          swipeTracking = true;
+          swipeStartX = event.getX() - tx;
+          swipeStartY = event.getY();
+          swipePointerId = event.getPointerId(0);
+          if (swipeVelocity == null) swipeVelocity = VelocityTracker.obtain();
+          else swipeVelocity.clear();
+          swipeVelocity.addMovement(event);
+          lastSwipeBack = "interrupt tx=" + Math.round(tx)
+              + " vx=" + Math.round(swipePreservedVelocity);
+          return Boolean.TRUE;
+        }
         // Telegram-style: drag may start anywhere on the chat content. The old
         // 28dp edge-only zone overlaps Android gesture-nav back and was ineffective.
         // Protect the bottom input/keyboard/sticker strip for non-edge starts.
@@ -1832,7 +2719,14 @@ final class Animations {
             swipeVelocity.addMovement(event);
             swipeVelocity.computeCurrentVelocity(1000);
             velocityX = swipeVelocity.getXVelocity(swipePointerId);
+            // Grabbed mid-spring and released quickly: keep spring momentum.
+            if (swipePreservedVelocity != 0f
+                && SystemClock.elapsedRealtime() - swipeInterruptAtElapsed < 300L
+                && Math.abs(velocityX) < Math.abs(swipePreservedVelocity)) {
+              velocityX = swipePreservedVelocity;
+            }
           }
+          swipePreservedVelocity = 0f;
           finishSwipeDrag(activity, velocityX, action == MotionEvent.ACTION_CANCEL);
           return Boolean.TRUE;
         }
@@ -1889,6 +2783,34 @@ final class Animations {
     // restoring transforms/overlay), which must not undo the overlay hide
     // below or wipe this drag's state.
     cancelSwipeReleaseAnimator();
+    // 1.5.3 flash fix: swipe-back owns the screen from here. Kill any
+    // enter/pop transition still running (its end/safety actions reset
+    // transforms mid-drag = overlap flash), and reset the screen
+    // underneath + its list-row scroll transforms to identity BEFORE
+    // the first revealed frame, so the live list is never revealed
+    // parallaxed/dimmed/scaled and never animate-restores on resume.
+    transitionGeneration++;
+    pendingEnter.remove(activity);
+    composeScrollAmount = 0f;
+    composeScrollVelocity = 0f;
+    Activity previous = previousActivity.get();
+    if (previous != null && previous != activity) {
+      resetContentTransform(previous);
+      View prevContent = contentView(previous);
+      if (prevContent != null) endLayer(prevContent);
+      resetListRowTransforms(previous);
+    }
+    resetDecorTransform(activity);
+    if (previous != null && previous != activity) resetDecorTransform(previous);
+    View enterContent = contentView(activity);
+    if (enterContent != null) {
+      enterContent.animate().cancel();
+      enterContent.setScaleX(1f);
+      enterContent.setScaleY(1f);
+      enterContent.setAlpha(1f);
+      enterContent.setRotationY(0f);
+      enterContent.setTranslationY(0f);
+    }
     // Hide falling overlay FIRST (0.6.6), before inserting any layer, and count it.
     SakuraView.setTransitionPaused(true);
     int hiddenCount = SakuraView.setOverlayHidden(true);
@@ -1946,7 +2868,8 @@ final class Animations {
       swipeShadow = new View(activity);
       GradientDrawable shadow = new GradientDrawable(
           GradientDrawable.Orientation.LEFT_RIGHT,
-          new int[] {Color.TRANSPARENT, Color.argb(110, 0, 0, 0)});
+          new int[] {Color.TRANSPARENT,
+              Color.argb(Math.round(220f * settings.edgeShadowPercent / 100f), 0, 0, 0)});
       swipeShadow.setBackground(shadow);
       int shadowWidth = Math.round(28f * density);
       swipeShadow.setTranslationX(-shadowWidth);
@@ -1957,7 +2880,6 @@ final class Animations {
     // Moving group: every decor child except snapshot/shadow/backdrop and the
     // falling overlay (GONE). Header/input/floating siblings move with content.
     swipeMovingViews.clear();
-    swipeMovingOrigTx.clear();
     refreshSwipeMovingViews(activity, content);
     swipeDecorChildCount = decorGroup.getChildCount();
     // Hardware layer on the chat content; snapshot texture was uploaded above.
@@ -1999,6 +2921,28 @@ final class Animations {
     return params;
   }
 
+  /** Resets list-row scroll-effect transforms on a screen (1.5.3). */
+  private static void resetListRowTransforms(Activity activity) {
+    try {
+      View decor = activity.getWindow() != null
+          ? activity.getWindow().peekDecorView() : null;
+      if (decor == null) return;
+      java.util.List<ViewGroup> lists = new ArrayList<>();
+      collectLists(decor, 0, new int[] {0}, lists);
+      for (ViewGroup list : lists) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+          View child = list.getChildAt(i);
+          child.setScaleX(1f);
+          child.setScaleY(1f);
+          child.setAlpha(1f);
+          child.setRotationX(0f);
+          child.setTranslationY(0f);
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
   /**
    * Adds any decor child that appeared after drag start (floating buttons,
    * late header/icon layers) to the moving group, preserving original TX for
@@ -2023,13 +2967,11 @@ final class Animations {
           // present from the start were recorded before any translation.
           float orig = swipeDragging && swipeContent != null
               ? child.getTranslationX() : child.getTranslationX();
-          swipeMovingViews.add(child);
-          swipeMovingOrigTx.add(orig);
+          addSwipeMoving(child, orig);
         }
       }
       if (content != null && !swipeMovingViews.contains(content)) {
-        swipeMovingViews.add(content);
-        swipeMovingOrigTx.add(content.getTranslationX());
+        addSwipeMoving(content, content.getTranslationX());
       }
       swipeDecorChildCount = decorGroup.getChildCount();
     } catch (Throwable ignored) {
@@ -2042,6 +2984,17 @@ final class Animations {
     String entry = step + "@" + elapsedMs + "ms";
     lastSwipeReleaseSequence = "release".equals(step)
         ? entry : lastSwipeReleaseSequence + " -> " + entry;
+  }
+
+  private static void addSwipeMoving(View view, float origTx) {
+    int index = swipeMovingViews.size();
+    if (index >= swipeMovingOrigTx.length) {
+      float[] grown = new float[swipeMovingOrigTx.length * 2];
+      System.arraycopy(swipeMovingOrigTx, 0, grown, 0, index);
+      swipeMovingOrigTx = grown;
+    }
+    swipeMovingViews.add(view);
+    swipeMovingOrigTx[index] = origTx;
   }
 
   /** Coalesces MOVE updates to the latest X once per vsync (0.6.5). */
@@ -2069,14 +3022,27 @@ final class Animations {
     } catch (Throwable ignored) {
     }
     int width = screenWidth(activity);
-    float tx = Math.max(0f, Math.min(width, dx));
-    applySwipeTransforms(width, tx);
+    applySwipeTransforms(width, rubberBandDx(dx, width));
+  }
+
+  /** iOS rubber-banding beyond both edges: resistance grows with distance. */
+  private static float rubberBandDx(float dx, int width) {
+    if (width <= 0) return dx;
+    if (dx < 0f) return -rubberBand(-dx, width);
+    if (dx > width) return width + rubberBand(dx - width, width);
+    return dx;
+  }
+
+  private static float rubberBand(float distance, int dimension) {
+    // Default 55 == 1.5.0's hardcoded iOS constant 0.55.
+    float c = settings.rubberBandPercent * 0.01f;
+    return dimension * c * distance / (dimension + c * distance);
   }
 
   /** Only the chat layer group + edge shadow move; snapshot stays static. */
   private static void applySwipeTransforms(int width, float tx) {
     for (int i = 0; i < swipeMovingViews.size(); i++) {
-      swipeMovingViews.get(i).setTranslationX(swipeMovingOrigTx.get(i) + tx);
+      swipeMovingViews.get(i).setTranslationX(swipeMovingOrigTx[i] + tx);
     }
     if (swipeShadow != null) {
       swipeShadow.setTranslationX(tx - swipeShadow.getWidth());
@@ -2090,10 +3056,16 @@ final class Animations {
     // start from where the finger actually is.
     if (swipeFrameScheduled) updateSwipeDrag(activity, swipePendingDx);
     float tx = swipeContent != null ? swipeContent.getTranslationX() : 0f;
-    boolean fling = velocityX > 800f * density;
+    // 1.3.0 velocity projection (iOS fluid interface): decide by where the
+    // gesture would land, not only where the finger lifted. A strong
+    // leftward flick snaps back even past the old 35% threshold.
+    float projected = tx + velocityX * (settings.swipeProjectionMs / 1000f);
+    boolean fling = velocityX > settings.swipeFlingDp * density && tx > width * 0.05f;
     lastSwipeBack = "released dx=" + Math.round(tx) + "/" + width
-        + " vx=" + Math.round(velocityX);
-    if (!cancelled && (tx > width * 0.35f || fling)) {
+        + " vx=" + Math.round(velocityX) + " projected=" + Math.round(projected);
+    if (!cancelled && (projected > width * 0.5f || fling
+        || (tx > width * (settings.swipeThresholdPercent / 100f)
+            && velocityX > -400f * density))) {
       completeSwipeBack(activity, velocityX);
     } else {
       snapBackSwipe(activity, velocityX);
@@ -2101,59 +3073,77 @@ final class Animations {
   }
 
   /**
-   * One ValueAnimator drives every layer (0.6.5) so content/snapshot/shadow/backdrop
-   * can never desync; duration is physics-consistent with remaining distance and
-   * release velocity. Global-speed scaling of setDuration is compensated so the
-   * computed duration is the real duration.
+   * One ValueAnimator drives every layer (0.6.5) so content/snapshot/shadow/
+   * backdrop can never desync. 1.3.0: the release is an analytic damped
+   * spring (iOS motion tokens) seeded with the finger's release velocity, so
+   * motion continues seamlessly instead of restarting from a fixed curve.
+   * Position/velocity are tracked per frame for interruptible snap-back.
+   * Global-speed scaling of setDuration is compensated as before.
    */
-  private static void animateSwipeRelease(
-      Activity activity, float targetTx, long durationMs,
-      android.view.animation.Interpolator interpolator, Runnable endAction) {
-    animateSwipeRelease(activity, targetTx, durationMs, interpolator, endAction, false);
-  }
-
-  private static void animateSwipeRelease(
-      Activity activity, float targetTx, long durationMs,
-      android.view.animation.Interpolator interpolator, Runnable endAction,
-      boolean completeOnCancel) {
+  private static void animateSwipeSpring(
+      Activity activity, float targetTx, float velocityX,
+      float response, float damping, Runnable endAction, boolean completeOnCancel) {
     cancelSwipeReleaseAnimator();
     final int width = screenWidth(activity);
     final float startTx = swipeContent != null ? swipeContent.getTranslationX() : 0f;
-    ValueAnimator animator = ValueAnimator.ofFloat(startTx, targetTx);
+    float speedFactor = settings.animSpeedPercent > 0
+        ? settings.animSpeedPercent / 100f : 1f;
+    final double omega = 2.0 * Math.PI / Math.max(0.05f, response / speedFactor);
+    final double zeta = damping;
+    final double a = startTx - targetTx;
+    final double v0 = velocityX;
+    final double omegaD = zeta < 1.0 ? omega * Math.sqrt(1.0 - zeta * zeta) : 0.0;
+    final double b = zeta < 1.0 ? (v0 + zeta * omega * a) / omegaD : 0.0;
+    // Settle estimate: envelope below ~1px, capped so watchdog stays sane.
+    double envelope = Math.max(1.0, Math.abs(a) + Math.abs(v0) / omega);
+    double settle = Math.log(envelope) / Math.max(0.5, zeta * omega);
+    final long durationMs = Math.max(220L, Math.min(900L, Math.round(settle * 1000.0)));
+    swipeSpringTx = startTx;
+    swipeSpringVelocity = velocityX;
+    ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
     int percent = settings.animSpeedPercent;
     long setDuration = percent > 0
         ? Math.round(durationMs * percent / 100.0) : durationMs;
     animator.setDuration(Math.max(1, setDuration));
-    animator.setInterpolator(interpolator);
-    // Watchdog (1.0 audit): swipe state must always reset. If this animator
-    // never ends (window detached/paused mid-release, vsync stall), the
-    // completing state would consume every touch forever and snap-back
-    // would leave transforms/backdrop/overlay-hidden behind. The end
-    // action therefore runs exactly once — from onAnimationEnd, from a
-    // cancel, or from the watchdog below, whichever comes first.
+    animator.setInterpolator(new android.view.animation.LinearInterpolator());
+    // Watchdog (1.0 audit): swipe state must always reset. The end action
+    // runs exactly once — onAnimationEnd, cancel, or watchdog.
     final int generation = ++swipeReleaseGeneration;
     final boolean[] ended = {false};
     Runnable runEndOnce = () -> {
       if (ended[0]) return;
       ended[0] = true;
-      // cleanupSwipeViews bumps the generation before cancelling, disarming
-      // this end action: a recovery cleanup must not let a cancelled
-      // completing animator re-run its finish path afterwards.
       if (generation != swipeReleaseGeneration) return;
       if (endAction != null) endAction.run();
     };
-    animator.addUpdateListener(a -> {
-      if (ended[0]) return; // watchdog already forced the end state
-      try {
-        Window window = activity.getWindow();
-        View decor = window != null ? window.peekDecorView() : null;
-        if (decor instanceof ViewGroup
-            && ((ViewGroup) decor).getChildCount() != swipeDecorChildCount) {
-          refreshSwipeMovingViews(activity, swipeContent);
-        }
-      } catch (Throwable ignored) {
+    final View springDecor = activity.getWindow() != null
+        ? activity.getWindow().peekDecorView() : null;
+    animator.addUpdateListener(anim -> {
+      if (ended[0]) return;
+      // Cached decor: no getWindow/peekDecorView per frame (1.5.2).
+      if (springDecor instanceof ViewGroup
+          && ((ViewGroup) springDecor).getChildCount() != swipeDecorChildCount) {
+        refreshSwipeMovingViews(activity, swipeContent);
       }
-      applySwipeTransforms(width, (Float) a.getAnimatedValue());
+      double t = (Float) anim.getAnimatedValue() * durationMs / 1000.0;
+      double x;
+      double v;
+      if (zeta < 1.0) {
+        double decay = Math.exp(-zeta * omega * t);
+        double cos = Math.cos(omegaD * t);
+        double sin = Math.sin(omegaD * t);
+        x = targetTx + decay * (a * cos + b * sin);
+        v = decay * ((b * omegaD - zeta * omega * a) * cos
+            - (a * omegaD + zeta * omega * b) * sin);
+      } else {
+        double decay = Math.exp(-omega * t);
+        double c = v0 + omega * a;
+        x = targetTx + decay * (a + c * t);
+        v = decay * (c - omega * (a + c * t));
+      }
+      swipeSpringTx = (float) x;
+      swipeSpringVelocity = (float) v;
+      applySwipeTransforms(width, (float) x);
     });
     animator.addListener(new android.animation.AnimatorListenerAdapter() {
       private boolean cancelled;
@@ -2166,17 +3156,10 @@ final class Animations {
       @Override
       public void onAnimationEnd(android.animation.Animator animation) {
         if (swipeReleaseAnimator == animator) swipeReleaseAnimator = null;
-        // Completing swipe-back: even if the system cancels the animator,
-        // jump to the end state and finish — never snap back to tx=0 (0.6.7).
         if (cancelled && completeOnCancel) {
           markSwipeRelease("anim-cancel->end");
           applySwipeTransforms(width, targetTx);
         }
-        // Snap-back cancel also runs the end action: it is the cleanup, and
-        // skipping it leaked backdrop/shadow/transforms/overlay-hidden.
-        // Callers that cancel in order to take over (beginSwipeDrag,
-        // cleanupSwipeViews) do so before installing their own state, and
-        // cleanup is reentrancy-guarded.
         runEndOnce.run();
       }
     });
@@ -2185,7 +3168,7 @@ final class Animations {
     mainHandler.postDelayed(() -> {
       if (ended[0] || generation != swipeReleaseGeneration
           || swipeReleaseAnimator != animator) {
-        return; // ended/cancelled/superseded normally
+        return;
       }
       swipeReleaseAnimator = null;
       if (activity.isDestroyed()) {
@@ -2218,6 +3201,11 @@ final class Animations {
     }
     swipeCompleting = true;
     swipeFinishing.add(activity);
+    swipeReturnPendingAt = SystemClock.elapsedRealtime();
+    // Defer folder rebuild/chip scans etc. past the return even on the
+    // translucent path (no return cover there): module work recomposing
+    // the list right at resume was part of the return flash.
+    deferReturnWorkUntil = swipeReturnPendingAt + 800;
     // Suppress from release start (0.6.8), not only at anim end, so no system
     // pop can be armed by LINE during the slide-out.
     suppressSystemTransition(activity);
@@ -2226,13 +3214,8 @@ final class Animations {
     lastSwipeBack = "completed (swipe back)";
     refreshSwipeMovingViews(activity, swipeContent);
     int width = screenWidth(activity);
-    float tx = swipeContent.getTranslationX();
-    float remaining = Math.max(0f, width - tx);
-    // Faster release / shorter remaining distance = shorter slide-out (140-280ms).
-    float speed = Math.max(Math.abs(velocityX), width / 0.28f);
-    long duration = Math.round(1000f * remaining / speed);
-    duration = Math.max(140, Math.min(280, duration));
-    animateSwipeRelease(activity, width, duration, IOS_CURVE, () -> {
+    animateSwipeSpring(activity, width, velocityX,
+        settings.springResponse(), settings.springDamping(), () -> {
       // Atomic finish (0.6.7): chat is fully off-screen, snapshot/shadow still
       // in place, overlay still hidden. Suppress every system transition and
       // finish WITHOUT restoring translations or removing snapshot views.
@@ -2312,14 +3295,13 @@ final class Animations {
     swipeTracking = false;
     recycleSwipeVelocity();
     int width = screenWidth(activity);
-    float tx = swipeContent.getTranslationX();
-    long duration = Math.round(260f * (width > 0 ? tx / width : 0f)) + 120;
-    duration = Math.max(180, Math.min(300, duration));
-    animateSwipeRelease(activity, 0f, duration, new OvershootInterpolator(0.55f), () -> {
+    animateSwipeSpring(activity, 0f, velocityX,
+        settings.springResponse() * (MOTION_SMOOTH_RESPONSE / MOTION_SNAPPY_RESPONSE),
+        Math.min(1.5f, settings.springDamping() + 0.15f), () -> {
       applySwipeTransforms(width, 0f);
       stopSwipeMeter();
       cleanupSwipeViews(activity, true);
-    });
+    }, false);
   }
 
   private static void cleanupSwipeViews(Activity activity) {
@@ -2327,6 +3309,18 @@ final class Animations {
   }
 
   private static void cleanupSwipeViews(Activity activity, boolean restoreOverlay) {
+    cleanupSwipeViews(activity, restoreOverlay, false);
+  }
+
+  /**
+   * @param preserveFinishingFrame 1.5.3: completing swipe-back cleanup
+   *     from onDestroy must not restore translations, remove layers, or
+   *     restore window backgrounds — the dying window can still present
+   *     one more frame, and restoring repainted the chat / flashed black
+   *     over the list. State is cleared; the surface dies as-is.
+   */
+  private static void cleanupSwipeViews(
+      Activity activity, boolean restoreOverlay, boolean preserveFinishingFrame) {
     // Cancelling the release animator runs its cleanup end-action, which
     // re-enters here; the outer call owns the work.
     if (swipeCleanupInProgress) return;
@@ -2334,6 +3328,26 @@ final class Animations {
     try {
     swipeReleaseGeneration++; // disarm release end action + watchdog
     cancelSwipeReleaseAnimator();
+    if (preserveFinishingFrame) {
+      swipeBackdrop = null;
+      swipeShadow = null;
+      swipeSnapshotView = null;
+      swipeMovingViews.clear();
+      swipeContent = null;
+      swipeDragging = false;
+      swipeTracking = false;
+      swipeCompleting = false;
+      swipeFrameScheduled = false;
+      swipeTranslucentActive = false;
+      recycleSwipeVelocity();
+      // Overlay/particles return after the list has presented a few
+      // frames, not in the same frame the chat window disappears.
+      mainHandler.postDelayed(() -> {
+        SakuraView.setTransitionPaused(false);
+        if (restoreOverlay) SakuraView.setOverlayHidden(false);
+      }, 160);
+      return;
+    }
     try {
       if (swipeBackdrop != null && swipeBackdrop.getParent() instanceof ViewGroup) {
         ((ViewGroup) swipeBackdrop.getParent()).removeView(swipeBackdrop);
@@ -2354,12 +3368,11 @@ final class Animations {
     if (swipeContent != null) endLayer(swipeContent);
     for (int i = 0; i < swipeMovingViews.size(); i++) {
       try {
-        swipeMovingViews.get(i).setTranslationX(swipeMovingOrigTx.get(i));
+        swipeMovingViews.get(i).setTranslationX(swipeMovingOrigTx[i]);
       } catch (Throwable ignored) {
       }
     }
     swipeMovingViews.clear();
-    swipeMovingOrigTx.clear();
     swipeContent = null;
     swipeDragging = false;
     swipeTracking = false;
@@ -2466,7 +3479,9 @@ final class Animations {
     if (swipeActivity.get() == activity || wasFinishing) {
       // Bypass resetSwipe's finishing guard by clearing the set first (above).
       swipeCompleting = false;
-      cleanupSwipeViews(activity, true); // Window gone: clear hidden flag for next chat.
+      // Preserve the finishing frame: no transform/layer/window restore
+      // on the dying window (1.5.3 flash fix); overlay returns delayed.
+      cleanupSwipeViews(activity, true, wasFinishing);
       if (wasFinishing) {
         // Safe to recycle now: the snapshot view's window no longer exists.
         // Recycling earlier (MainActivity resume) blanked the still-visible
@@ -2540,9 +3555,34 @@ final class Animations {
    * memory for the swipe-back reveal; cleared when the main screen resumes. Never
    * written to disk or logged.
    */
+  /** Settled/idle capture only: retries while a transition/swipe owns frames. */
+  private static void scheduleSettledSnapshot(Activity activity, long delayMs, int attempt) {
+    mainHandler.postDelayed(() -> {
+      try {
+        if (lastResumed.get() != activity || activity.isFinishing()
+            || activity.isDestroyed()) return;
+        if (transitionRunning || !pendingEnter.isEmpty() || swipeDragging
+            || swipeCompleting || !swipeFinishing.isEmpty()) {
+          snapshotDeferredCount++;
+          if (attempt < 6) scheduleSettledSnapshot(activity, 500, attempt + 1);
+          return;
+        }
+        captureListSnapshot(activity, false);
+      } catch (Throwable ignored) {
+      }
+    }, delayMs);
+  }
+
   private static void captureListSnapshot(Activity activity, boolean force) {
     try {
       if (!settings.swipeBack) return;
+      // 1.5.5: a capture must never compete with an enter/pop/swipe.
+      if (transitionRunning || !pendingEnter.isEmpty() || swipeDragging
+          || swipeCompleting || !swipeFinishing.isEmpty()) {
+        snapshotDeferredCount++;
+        snapshotLastCapture = "deferred (transition running)";
+        return;
+      }
       // Translucent reveal proven (0.9.5): snapshot would never be displayed,
       // so skip the PixelCopy + full-res bitmap allocation altogether.
       if (translucentSwipeProven) {
@@ -2551,7 +3591,10 @@ final class Animations {
       }
       if (returnCoverView != null) return; // Never replace/recycle under the cover.
       long now = System.currentTimeMillis();
-      if (!force && (snapshotCapturing || now - snapshotCapturedAt < 400)) return;
+      // Even forced captures throttle: a full-screen PixelCopy on the tap
+      // frame competed with the enter transition (tap jank). A snapshot
+      // under 1.5s old is fresh enough for the swipe fallback.
+      if (snapshotCapturing || now - snapshotCapturedAt < 1500) return;
       Window window = activity.getWindow();
       View decor = window != null ? window.peekDecorView() : null;
       if (decor == null || decor.getWidth() <= 0 || decor.getHeight() <= 0) return;
@@ -2576,8 +3619,11 @@ final class Animations {
       // never be the one revealed — that mismatch flashed at exit.
       final int generation = ++snapshotGeneration;
       snapshotCapturing = true;
+      snapshotCaptureCount++;
+      snapshotLastCapture = "settled-idle";
+      final long captureStartMs = SystemClock.elapsedRealtime();
       requestSnapshotCopy(activity, window, srcLeft, srcTop, srcWidth, srcHeight,
-          frame, decor, generation, true);
+          frame, decor, generation, !snapshotHardwareUnsupported, captureStartMs);
     } catch (Throwable t) {
       snapshotCapturing = false;
       Log.w(TAG, "Animations list snapshot failed", t);
@@ -2586,7 +3632,8 @@ final class Animations {
 
   private static void requestSnapshotCopy(Activity activity, Window window,
       int srcLeft, int srcTop, int srcWidth, int srcHeight,
-      android.graphics.Rect frame, View decor, int generation, boolean tryHardware) {
+      android.graphics.Rect frame, View decor, int generation, boolean tryHardware,
+      long captureStartMs) {
     Bitmap bitmap;
     String configName;
     try {
@@ -2600,7 +3647,7 @@ final class Animations {
     } catch (Throwable t) {
       if (tryHardware) {
         requestSnapshotCopy(activity, window, srcLeft, srcTop, srcWidth, srcHeight,
-            frame, decor, generation, false);
+            frame, decor, generation, false, captureStartMs);
       } else {
         snapshotCapturing = false;
       }
@@ -2617,6 +3664,7 @@ final class Animations {
           }
           if (result == PixelCopy.SUCCESS) {
             snapshotCapturing = false;
+            snapshotLastDurationMs = SystemClock.elapsedRealtime() - captureStartMs;
             Bitmap old = listSnapshot;
             listSnapshot = bitmap;
             snapshotFrom = activity.getClass().getSimpleName();
@@ -2633,9 +3681,10 @@ final class Animations {
               old.recycle();
             }
           } else if (tryHardware) {
+            snapshotHardwareUnsupported = true; // copy once next time
             bitmap.recycle();
             requestSnapshotCopy(activity, window, srcLeft, srcTop, srcWidth,
-                srcHeight, frame, decor, generation, false);
+                srcHeight, frame, decor, generation, false, captureStartMs);
           } else {
             snapshotCapturing = false;
             bitmap.recycle();
@@ -2646,9 +3695,10 @@ final class Animations {
       }, mainHandler);
     } catch (Throwable t) {
       if (tryHardware) {
+        snapshotHardwareUnsupported = true;
         try { bitmap.recycle(); } catch (Throwable ignored) {}
         requestSnapshotCopy(activity, window, srcLeft, srcTop, srcWidth,
-            srcHeight, frame, decor, generation, false);
+            srcHeight, frame, decor, generation, false, captureStartMs);
       } else {
         snapshotCapturing = false;
         Log.w(TAG, "Animations list snapshot failed", t);
@@ -2679,6 +3729,13 @@ final class Animations {
   // ---- return cover (0.6.9) ---------------------------------------------------
 
   private static void armReturnCover() {
+    // New 1.5.1: return cover disabled. Swapping a snapshot bitmap over the
+    // live list and removing it frames later made avatars disappear and
+    // reappear; the live list underneath is already correct. Module work
+    // is still deferred past the return (deferReturnWorkUntil).
+    deferReturnWorkUntil = SystemClock.elapsedRealtime() + 800;
+    lastReturnCover = "disabled (live list, 1.5.1)";
+    if (true) return;
     if (swipeTranslucentActive) {
       // Live list already underneath: no snapshot swap, no cover, no flash.
       lastReturnCover = "disabled (translucent live list)";
@@ -2704,12 +3761,21 @@ final class Animations {
 
   /** True during swipe-return cover window: defer non-essential module work. */
   static boolean shouldDeferReturnWork() {
+    // New 1.5.1: folder scans / category rebuilds / chat-list export never
+    // run during a transition, swipe drag, or the return window. That work
+    // recomposes the list mid-animation: a direct flash + jank source.
     return returnCoverView != null
+        || transitionRunning || swipeDragging || swipeCompleting
+        || !swipeFinishing.isEmpty() || !pendingEnter.isEmpty()
         || SystemClock.elapsedRealtime() < deferReturnWorkUntil;
   }
 
   static long returnWorkDeferDelayMs() {
     long remaining = deferReturnWorkUntil - SystemClock.elapsedRealtime();
+    if (transitionRunning || swipeDragging || swipeCompleting
+        || !swipeFinishing.isEmpty() || !pendingEnter.isEmpty()) {
+      remaining = Math.max(remaining, 400);
+    }
     return Math.max(0, Math.min(1200, remaining));
   }
 
@@ -2829,11 +3895,11 @@ final class Animations {
           if (content == null) return;
           // Short + subtle + hardware layer: the Compose list is recomposing at the
           // same time, so a long full-screen alpha slide just doubles the work.
-          long duration = transitionDuration(160);
+          long duration = transitionDuration(Math.max(80, settings.transitionDurationMs / 2));
           beginLayer(content);
           content.animate().cancel();
-          content.setTranslationX(direction * 16f * density);
-          content.setAlpha(0.85f);
+          content.setTranslationX(direction * settings.folderSlideDp * density);
+          content.setAlpha(1f - settings.folderFadePercent / 100f);
           content.animate()
               .translationX(0f).alpha(1f)
               .setDuration(duration)
@@ -2933,13 +3999,14 @@ final class Animations {
           long duration = transitionDuration(320);
           child.setPivotX(child.getWidth() / 2f);
           child.setPivotY(child.getHeight());
-          child.setScaleX(0.85f);
-          child.setScaleY(0.85f);
+          float start = 1f - 0.30f * (settings.messageBouncePercent / 100f);
+          child.setScaleX(start);
+          child.setScaleY(start);
           child.setAlpha(0f);
           child.animate()
               .scaleX(1f).scaleY(1f).alpha(1f)
               .setDuration(duration)
-              .setInterpolator(MESSAGE_SPRING)
+              .setInterpolator(Motion.bouncy())
               .start();
         } catch (Throwable ignored) {
         }
@@ -3061,13 +4128,332 @@ final class Animations {
     try {
       long duration = transitionDuration(280);
       view.animate().cancel();
-      view.setScaleX(0.82f);
-      view.setScaleY(0.82f);
+      float start = 1f - 0.36f * (settings.navBouncePercent / 100f);
+      view.setScaleX(start);
+      view.setScaleY(start);
       view.animate()
           .scaleX(1f).scaleY(1f)
           .setDuration(duration)
-          .setInterpolator(NAV_SPRING)
+          .setInterpolator(Motion.press())
           .start();
+    } catch (Throwable ignored) {
+    }
+  }
+
+  // ---- list scroll effect + tap capture (1.5.2 silky engine) -------------------
+  // Smoothness first: the scroll path allocates nothing per frame (state is
+  // pooled per list, transforms lerp on Choreographer frames, rows get a
+  // hardware layer only while scrolling), scanning is throttled to resume,
+  // and the frame guard degrades effect strength when frames run long.
+  // Coverage, honestly: native RecyclerView/ListView rows transform per row;
+  // Compose lists (LINE chat list / chat room) have no per-row Views, so the
+  // whole content gets a subtle velocity-driven transform instead — same
+  // settings, gentler amplitude, never fighting swipe-back (vertical only).
+
+  private static final Set<View> listScrollObserved =
+      java.util.Collections.newSetFromMap(new WeakHashMap<>());
+  private static final Map<View, ScrollState> scrollStates = new WeakHashMap<>();
+
+  private static final class ScrollState {
+    float[] smoothed = new float[0];
+    boolean frameScheduled;
+    long lastFrameNanos;
+    float degrade = 1f;
+  }
+
+  private static boolean scrollEffectOn() {
+    return !EffectSettings.LIST_SCROLL_NONE.equals(settings.listScrollEffect)
+        && settings.listScrollStrength > 0;
+  }
+
+  private static void attachListScrollEffect(Activity activity) {
+    try {
+      if (!scrollEffectOn()) return;
+      View decor = activity.getWindow() != null ? activity.getWindow().peekDecorView() : null;
+      if (decor == null) return;
+      decor.post(() -> {
+        List<ViewGroup> lists = new ArrayList<>();
+        collectLists(decor, 0, new int[] {0}, lists);
+        for (ViewGroup list : lists) {
+          synchronized (listScrollObserved) {
+            if (!listScrollObserved.add(list)) continue;
+          }
+          list.setOverScrollMode(settings.scrollOverscrollPercent <= 0
+              ? View.OVER_SCROLL_NEVER : View.OVER_SCROLL_ALWAYS);
+          list.getViewTreeObserver().addOnScrollChangedListener(
+              () -> scheduleScrollFrame(list));
+          scheduleScrollFrame(list);
+        }
+      });
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private static void collectLists(View view, int depth, int[] budget, List<ViewGroup> out) {
+    if (view == null || depth > 8 || budget[0] > 400 || out.size() >= 4) return;
+    budget[0]++;
+    String name = view.getClass().getName();
+    if (view instanceof ViewGroup
+        && (name.endsWith("RecyclerView") || view instanceof android.widget.ListView)) {
+      out.add((ViewGroup) view);
+      return;
+    }
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++) {
+        collectLists(group.getChildAt(i), depth + 1, budget, out);
+      }
+    }
+  }
+
+  private static ScrollState scrollStateFor(View list) {
+    synchronized (scrollStates) {
+      ScrollState state = scrollStates.get(list);
+      if (state == null) {
+        state = new ScrollState();
+        scrollStates.put(list, state);
+      }
+      return state;
+    }
+  }
+
+  private static void scheduleScrollFrame(ViewGroup list) {
+    ScrollState state = scrollStateFor(list);
+    if (state.frameScheduled) return;
+    state.frameScheduled = true;
+    Choreographer.getInstance().postFrameCallback(
+        frameNanos -> applyListScrollTransforms(list, state, frameNanos));
+  }
+
+  private static void applyListScrollTransforms(
+      ViewGroup list, ScrollState state, long frameNanos) {
+    state.frameScheduled = false;
+    try {
+      if (state.lastFrameNanos != 0 && settings.scrollFrameGuard) {
+        long gapMs = (frameNanos - state.lastFrameNanos) / 1_000_000L;
+        if (gapMs > 34) state.degrade = Math.max(0.15f, state.degrade * 0.6f);
+        else if (gapMs < 20) state.degrade = Math.min(1f, state.degrade + 0.03f);
+      }
+      if (!settings.scrollFrameGuard) state.degrade = 1f;
+      state.lastFrameNanos = frameNanos;
+      String effect = settings.listScrollEffect;
+      float strength = settings.listScrollStrength / 100f * state.degrade
+          * effectDegrade;
+      int height = list.getHeight();
+      int count = list.getChildCount();
+      if (height <= 0 || count == 0) return;
+      if (state.smoothed.length < count) state.smoothed = new float[count];
+      float alpha = Math.max(0.03f, Math.min(1f,
+          (1f - settings.scrollSmoothPercent / 100f) * 100f
+              / Math.max(30, settings.scrollFrictionPercent) * 1.6f));
+      float density = list.getResources().getDisplayMetrics().density;
+      boolean unsettled = false;
+      for (int i = 0; i < count; i++) {
+        View child = list.getChildAt(i);
+        float centre = child.getTop() + child.getHeight() / 2f;
+        float target = Math.max(-1f, Math.min(1f,
+            (centre - height / 2f) / (height / 2f)));
+        float cur = state.smoothed[i] + (target - state.smoothed[i]) * alpha;
+        state.smoothed[i] = cur;
+        if (Math.abs(target - cur) > 0.002f) unsettled = true;
+        float distance = Math.abs(cur);
+        if (child.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+          child.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
+        child.setScaleX(1f); child.setScaleY(1f);
+        child.setAlpha(1f); child.setRotationX(0f); child.setTranslationY(0f);
+        if (!scrollEffectOn() || strength <= 0) continue;
+        switch (effect) {
+          case EffectSettings.LIST_SCROLL_SCALE: {
+            float scale = 1f - 0.18f * strength * distance;
+            child.setScaleX(scale); child.setScaleY(scale);
+            break;
+          }
+          case EffectSettings.LIST_SCROLL_FADE:
+            child.setAlpha(1f - 0.65f * strength * distance);
+            break;
+          case EffectSettings.LIST_SCROLL_TILT:
+            child.setCameraDistance(height * 4f);
+            child.setRotationX(14f * strength * cur);
+            break;
+          case EffectSettings.LIST_SCROLL_PARALLAX:
+            child.setTranslationY(-cur * 26f * density * strength);
+            break;
+          default:
+            break;
+        }
+      }
+      if (unsettled && scrollEffectOn()) {
+        scheduleScrollFrame(list);
+      } else {
+        for (int i = 0; i < count; i++) {
+          list.getChildAt(i).setLayerType(View.LAYER_TYPE_NONE, null);
+        }
+        state.lastFrameNanos = 0;
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
+  // Compose whole-content scroll transform: velocity-driven, decays with
+  // friction after release. State is plain fields — zero allocation.
+  private static float composeScrollVelocity;
+  private static float composeScrollAmount;
+  private static float composeLastY;
+  private static long composeLastTime;
+  private static boolean composeFrameScheduled;
+  private static WeakReference<Activity> composeScrollActivity = new WeakReference<>(null);
+
+  /**
+   * Tap-origin capture for click-zoom + vertical scroll velocity for the
+   * Compose transform. Cheap by design: DOWN/UP bookkeeping always, MOVE
+   * math only when a scroll effect is on and swipe-back is not dragging —
+   * the swipe gesture path itself gains no allocation or scanning.
+   */
+  private static void observeTapAndScroll(Activity activity, MotionEvent event) {
+    int action = event.getActionMasked();
+    long observeKey = event.getDownTime() * 1000003L
+        + event.getEventTime() * 31L + action;
+    if (observeKey == lastObserveEventKey) return; // activity+decor hooks
+    lastObserveEventKey = observeKey;
+    if (action == MotionEvent.ACTION_DOWN) {
+      tapDownX = event.getX();
+      tapDownY = event.getY();
+      tapDownTime = event.getEventTime();
+      // Provisional click-zoom origin from DOWN on the chat list, so the
+      // tapped row is recorded even if UP/startActivity races the hooks.
+      if (isMainActivity(activity)) {
+        View decor = activity.getWindow() != null
+            ? activity.getWindow().peekDecorView() : null;
+        int w = decor != null && decor.getWidth() > 0 ? decor.getWidth()
+            : screenWidth(activity);
+        int h = decor != null && decor.getHeight() > 0 ? decor.getHeight()
+            : screenHeight(activity);
+        if (w > 0 && h > 0) {
+          tapOriginX = Math.max(0f, Math.min(1f, event.getX() / w));
+          tapOriginY = Math.max(0f, Math.min(1f, event.getY() / h));
+          tapOriginAt = SystemClock.elapsedRealtime();
+        }
+      }
+      composeLastY = event.getY();
+      composeLastTime = event.getEventTime();
+      composeScrollVelocity = 0f;
+      return;
+    }
+    if (action == MotionEvent.ACTION_UP) {
+      float dx = event.getX() - tapDownX;
+      float dy = event.getY() - tapDownY;
+      float slop = 24f * activity.getResources().getDisplayMetrics().density;
+      if (dx * dx + dy * dy < slop * slop
+          && event.getEventTime() - tapDownTime < 600) {
+        View decor = activity.getWindow() != null
+            ? activity.getWindow().peekDecorView() : null;
+        int w = decor != null && decor.getWidth() > 0 ? decor.getWidth()
+            : screenWidth(activity);
+        int h = decor != null && decor.getHeight() > 0 ? decor.getHeight()
+            : screenHeight(activity);
+        if (w > 0 && h > 0) {
+          tapOriginX = Math.max(0f, Math.min(1f, event.getX() / w));
+          tapOriginY = Math.max(0f, Math.min(1f, event.getY() / h));
+          tapOriginAt = SystemClock.elapsedRealtime();
+        }
+      }
+      if (scrollEffectOn()) scheduleComposeFrame(activity);
+      return;
+    }
+    if (action != MotionEvent.ACTION_MOVE || !scrollEffectOn()
+        || swipeDragging || swipeTracking) {
+      return;
+    }
+    long now = event.getEventTime();
+    long dt = now - composeLastTime;
+    if (dt <= 0) return;
+    float dy = event.getY() - composeLastY;
+    float dx = event.getX() - tapDownX;
+    composeLastY = event.getY();
+    composeLastTime = now;
+    if (Math.abs(dy) < Math.abs(dx) * 0.5f) return; // horizontal: not ours
+    float velocity = dy / dt * 16.7f; // px per frame
+    composeScrollVelocity = composeScrollVelocity * 0.7f + velocity * 0.3f;
+    composeScrollActivity = new WeakReference<>(activity);
+    scheduleComposeFrame(activity);
+  }
+
+  private static void scheduleComposeFrame(Activity activity) {
+    if (composeFrameScheduled) return;
+    composeFrameScheduled = true;
+    Choreographer.getInstance().postFrameCallback(frameNanos -> {
+      composeFrameScheduled = false;
+      applyComposeScrollTransform(activity);
+    });
+  }
+
+  private static void applyComposeScrollTransform(Activity activity) {
+    try {
+      if (swipeDragging || swipeCompleting || !swipeFinishing.isEmpty()
+          || transitionRunning || activity.isFinishing()) {
+        composeScrollAmount = 0f;
+        composeScrollVelocity = 0f;
+        return;
+      }
+      // Friction stretches the decay: higher inertia, longer settle.
+      float decay = Math.max(0.80f, Math.min(0.985f,
+          1f - 0.14f * 100f / Math.max(30, settings.scrollFrictionPercent)));
+      float smooth = 1f - settings.scrollSmoothPercent / 100f;
+      float target = Math.max(-1f, Math.min(1f, composeScrollVelocity / 60f));
+      composeScrollAmount += (target - composeScrollAmount)
+          * Math.max(0.05f, smooth);
+      composeScrollVelocity *= decay;
+      View content = contentView(activity);
+      if (content == null) return;
+      float strength = settings.listScrollStrength / 100f * effectDegrade;
+      float amount = composeScrollAmount * strength;
+      if (!scrollEffectOn() || Math.abs(amount) < 0.001f) {
+        if (content.getScaleX() != 1f || content.getAlpha() != 1f
+            || content.getRotationX() != 0f) {
+          content.setScaleX(1f); content.setScaleY(1f);
+          content.setAlpha(1f); content.setRotationX(0f);
+          content.setTranslationY(0f);
+        }
+        composeScrollAmount = 0f;
+        return;
+      }
+      if (content.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+        content.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+      }
+      content.setScaleX(1f); content.setScaleY(1f);
+      content.setAlpha(1f); content.setRotationX(0f); content.setTranslationY(0f);
+      switch (settings.listScrollEffect) {
+        case EffectSettings.LIST_SCROLL_SCALE: {
+          float scale = 1f - 0.012f * Math.abs(amount);
+          content.setScaleX(scale); content.setScaleY(scale);
+          break;
+        }
+        case EffectSettings.LIST_SCROLL_FADE:
+          content.setAlpha(1f - 0.08f * Math.abs(amount));
+          break;
+        case EffectSettings.LIST_SCROLL_TILT:
+          content.setCameraDistance(content.getHeight() * 4f);
+          content.setRotationX(1.6f * amount);
+          break;
+        case EffectSettings.LIST_SCROLL_PARALLAX:
+          content.setTranslationY(amount * 10f
+              * activity.getResources().getDisplayMetrics().density);
+          break;
+        default:
+          break;
+      }
+      if (Math.abs(composeScrollVelocity) > 0.4f
+          || Math.abs(composeScrollAmount) > 0.01f) {
+        scheduleComposeFrame(activity);
+      } else {
+        content.setScaleX(1f); content.setScaleY(1f);
+        content.setAlpha(1f); content.setRotationX(0f);
+        content.setTranslationY(0f);
+        content.setLayerType(View.LAYER_TYPE_NONE, null);
+        composeScrollAmount = 0f;
+        composeScrollVelocity = 0f;
+      }
     } catch (Throwable ignored) {
     }
   }

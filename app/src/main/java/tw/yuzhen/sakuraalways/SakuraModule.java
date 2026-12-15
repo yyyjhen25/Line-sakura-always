@@ -18,7 +18,7 @@ import java.lang.reflect.Method;
  *
  * <p>This intentionally does not try to unlock LINE's seasonal event. A local overlay is less
  * fragile than chasing a remote-config/date gate that LINE can change or remove at any time.
- * Effect, size, speed and density are chosen in the Sakura Always settings app and fetched here
+ * Effect, size, speed and density are chosen in the Sakura settings app and fetched here
  * on every chat resume, with a broadcast channel for live updates and as a fallback when the
  * settings content provider cannot be resolved from inside LINE.
  */
@@ -60,6 +60,18 @@ public final class SakuraModule extends XposedModule {
             ChatFolders.requestExport(context);
             return;
           }
+          if (PerfDiag.ACTION_REQUEST_PERF.equals(action)) {
+            PerfDiag.persistAndReport(true);
+            return;
+          }
+          if (PerfDiag.ACTION_CLEAR_PERF.equals(action)) {
+            PerfDiag.clear(context);
+            return;
+          }
+          if (PerfGuard.ACTION_RESTART_LINE.equals(action)) {
+            PerfGuard.manualRestart(context);
+            return;
+          }
           if (NativeProbe.ACTION_REQUEST_PROBE.equals(action)) {
             // Dex scan is expensive (10-30s); manual-only, at most 1/min.
             if (now - lastProbeRequestAt < 60_000L) return;
@@ -75,20 +87,9 @@ public final class SakuraModule extends XposedModule {
           // caller-checked provider so other apps cannot spoof settings/key.
           EffectSettings settings = EffectSettings.queryProvider(context);
           if (settings == null) {
-            // Provider unreachable: bundle fallback (values are size-capped in
-            // EffectSettings), but the LLM endpoint/model are NOT accepted
-            // from an unauthenticated broadcast — a spoofed endpoint would
-            // receive message text on the next explicit translate tap. Keep
-            // the last provider-fetched endpoint/model from the cache; the
-            // API key may ride the bundle (a spoofed key only fails auth at
-            // the trusted endpoint). Tradeoff: a custom endpoint set while
-            // the provider is unreachable takes effect only once the provider
-            // answers again.
+            // Provider unreachable: size-capped bundle fallback. Legacy
+            // translation/LLM keys in old bundles are ignored by EffectSettings.
             settings = EffectSettings.fromBundle(intent.getExtras());
-            if (settings != null) {
-              EffectSettings cached = EffectSettings.loadCached(context);
-              settings = settings.withLlmEndpointModel(cached.llmEndpoint, cached.llmModel);
-            }
           }
           if (settings == null) return;
           settings = keepNewerCategories(context, settings);
@@ -100,13 +101,14 @@ public final class SakuraModule extends XposedModule {
           if (activity != null && !activity.isFinishing()) {
             activity.runOnUiThread(() -> {
               applyChatOverlay(activity, applied);
-              Translate.updateSettings(activity, applied);
             });
           }
           Activity main = currentMainActivity.get();
           if (main != null && !main.isFinishing()) {
             main.runOnUiThread(() -> applyMainOverlay(main, applied));
           }
+          PerfDiag.setEnabled(context, settings.perfDiagEnabled);
+          PerfGuard.setEnabled(context, settings.perfGuardEnabled);
           ChatFolders.updateSettings(settings);
           Animations.updateSettings(settings);
           } catch (Throwable t) {
@@ -144,13 +146,15 @@ public final class SakuraModule extends XposedModule {
                   registerSettingsReceiver(activity);
                   CrashCapture.install(activity);
                   CrashCapture.flushStoredReport(activity);
+                  PerfDiag.onResume(activity);
+                  PerfGuard.onResume(activity);
+                  SettingsInject.onActivityResume(activity);
                   NativeFolders.reportStatus(activity);
                   if (isChatActivity(activity)) {
                     currentChatActivity = new WeakReference<>(activity);
                     EffectSettings settings = loadSettings(activity);
                     currentSettings = settings;
                     applyChatOverlay(activity, settings);
-                    Translate.attach(activity, settings);
                   } else {
                     // Attach to every non-chat-room activity; ChatFolders itself decides
                     // from on-screen signals whether the chat tab is showing and hides
@@ -182,8 +186,10 @@ public final class SakuraModule extends XposedModule {
                 Object target = chain.getThisObject();
                 if (target instanceof Activity) {
                   Activity activity = (Activity) target;
+                  PerfDiag.onPause(activity);
+                  PerfGuard.onPause(activity);
+                  SettingsInject.onActivityPause(activity);
                   if (isChatActivity(activity)) {
-                    Translate.detach(activity);
                     detachOverlay(activity);
                     if (currentChatActivity.get() == target) {
                       currentChatActivity = new WeakReference<>(null);
@@ -206,6 +212,8 @@ public final class SakuraModule extends XposedModule {
       NativeFolders.install(this, param.getClassLoader());
       // 0.6.0 animation settings; defaults are stock LINE, opt-in from the settings app.
       Animations.install(this, param.getClassLoader());
+      // 1.2.0: Sakura row inside LINE's own Settings page, like Knot's.
+      SettingsInject.install(this, param.getClassLoader());
       // Settings snapshot arrives via loadSettings()/broadcast on first resume.
 
       installed = true;
@@ -267,11 +275,15 @@ public final class SakuraModule extends XposedModule {
       fromProvider = keepNewerCategories(activity, fromProvider);
       fromProvider.saveCached(activity);
       Animations.updateSettings(fromProvider);
+      PerfDiag.setEnabled(activity, fromProvider.perfDiagEnabled);
+      PerfGuard.setEnabled(activity, fromProvider.perfGuardEnabled);
       return fromProvider;
     }
     requestSettingsBroadcast(activity);
     EffectSettings cached = EffectSettings.loadCached(activity);
     Animations.updateSettings(cached);
+    PerfDiag.setEnabled(activity, cached.perfDiagEnabled);
+    PerfGuard.setEnabled(activity, cached.perfGuardEnabled);
     return cached;
   }
 
@@ -314,6 +326,9 @@ public final class SakuraModule extends XposedModule {
       IntentFilter filter = new IntentFilter(EffectSettings.ACTION_SETTINGS_CHANGED);
       filter.addAction(Categories.ACTION_REQUEST_CHAT_LIST);
       filter.addAction(NativeProbe.ACTION_REQUEST_PROBE);
+      filter.addAction(PerfDiag.ACTION_REQUEST_PERF);
+      filter.addAction(PerfDiag.ACTION_CLEAR_PERF);
+      filter.addAction(PerfGuard.ACTION_RESTART_LINE);
       if (Build.VERSION.SDK_INT >= 33) {
         appContext.registerReceiver(settingsReceiver, filter, Context.RECEIVER_EXPORTED);
       } else {
@@ -338,6 +353,7 @@ public final class SakuraModule extends XposedModule {
           root.removeView(existing);
         }
         currentOverlay = new WeakReference<>(null);
+        PerfDiag.setOverlayActive(false);
         return;
       }
 
@@ -347,6 +363,7 @@ public final class SakuraModule extends XposedModule {
         overlay.bringToFront();
         overlay.start();
         currentOverlay = new WeakReference<>(overlay);
+        PerfDiag.setOverlayActive(true);
         return;
       }
 
@@ -364,6 +381,7 @@ public final class SakuraModule extends XposedModule {
       overlay.bringToFront();
       overlay.start();
       currentOverlay = new WeakReference<>(overlay);
+      PerfDiag.setOverlayActive(true);
       Log.i(TAG, "Overlay attached: " + settings.effect);
     } catch (Throwable t) {
       Log.e(TAG, "Failed to attach overlay", t);
@@ -380,6 +398,7 @@ public final class SakuraModule extends XposedModule {
         ((SakuraView) existing).stop();
         root.removeView(existing);
         if (currentOverlay.get() == existing) currentOverlay = new WeakReference<>(null);
+        PerfDiag.setOverlayActive(false);
       }
     } catch (Throwable t) {
       Log.e(TAG, "Failed to detach overlay", t);
