@@ -392,6 +392,9 @@ final class PerfDiag {
       if (guardLog.isEmpty()) out.append("  (無)\n");
       for (String line : guardLog) out.append("  ").append(line).append('\n');
     }
+    // 1.6.1: same stall evidence as the hook status (anim-main-stall);
+    // the watchdog runs even when perf diag itself is toggled off.
+    out.append("  anim-main-stall: ").append(MainStallWatchdog.statusText()).append('\n');
     out.append("活動切換: ").append(activitySwitches)
         .append("，分類掃描: ").append(scanCount)
         .append("，分類事件: ").append(categoryEvents).append('\n');

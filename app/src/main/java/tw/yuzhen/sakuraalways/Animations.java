@@ -145,6 +145,14 @@ final class Animations {
   private static final String TAG = "SakuraAlways";
   private static final String DIM_TAG = "tw.yuzhen.sakuraalways.anim_dim";
   private static final String RETURN_COVER_TAG = "tw.yuzhen.sakuraalways.return_cover";
+  // 1.6.1: swipe edge shadow gets its own tag so the stale-layer sweep can
+  // find it even when the static field was already nulled.
+  private static final String SHADOW_TAG = "tw.yuzhen.sakuraalways.swipe_shadow";
+  // 1.6.1 stale-layer sweep diagnostics (anim-stale-layers).
+  private static volatile int staleLayersRemoved;
+  private static volatile String lastStaleLayerSweep = "none";
+  private static volatile int loadshedForceResumes;
+  private static int transitionLoadshedGeneration;
   private static final long PUSH_BASE_MS = 300;
   private static final long ZOOM_BASE_MS = 280;
   // Cached interpolators: allocating a PathInterpolator per animation (and per dim /
@@ -210,6 +218,12 @@ final class Animations {
   private static final Map<Activity, Drawable> savedWindowBg = new WeakHashMap<>();
   private static long lastFolderId = -1;
   private static volatile int transitionExcludedCount;
+  // 1.6.2 long-press preview exclusion diagnostics.
+  private static volatile String previewLast = "none";
+  private static volatile int previewEnterCount;
+  private static volatile int previewExitCount;
+  private static volatile int previewResetCount;
+  private static volatile boolean previewExitPending;
   private static volatile String lastTransition = "none";
   private static volatile String lastTransitionFrames = "n/a";
   // 1.5.6 chat-enter first-frame wait diagnostics.
@@ -339,6 +353,9 @@ final class Animations {
         .append("\n  anim-transition-mode: ").append(transitionMode)
         .append(systemAnimNames.isEmpty() ? "" : " (" + systemAnimNames + ")")
         .append("\n  anim-swipe-back-last: ").append(lastSwipeBack)
+        .append("\n  anim-swipe-back-counts: chat=").append(swipeCompletedChatCount)
+        .append(" subpage=").append(swipeCompletedSubpageCount)
+        .append(" stack=").append(swipeStackDepth())
         .append("\n  anim-swipe-snapshot: ").append(listSnapshot != null ? "available" : "none")
         .append(" from=").append(snapshotFrom)
         .append(" chat-decor=").append(swipeDecorClass)
@@ -367,6 +384,16 @@ final class Animations {
         .append(" src=").append(snapshotSourceWidth).append("x").append(snapshotSourceHeight)
         .append(" decor=").append(swipeDecorWidth).append("x").append(swipeDecorHeight)
         .append(" cfg=").append(snapshotConfigName).append(" scale=1.0")
+        .append("\n  anim-stale-layers: removed=").append(staleLayersRemoved)
+        .append(" lastSweep=").append(lastStaleLayerSweep)
+        .append(" staleOverlays=").append(SakuraView.staleOverlaysRemoved())
+        .append(" loadshedForceResumes=").append(loadshedForceResumes)
+        .append("\n  anim-main-stall: ").append(MainStallWatchdog.statusText())
+        .append("\n  anim-preview: last=").append(previewLast)
+        .append(" enters=").append(previewEnterCount)
+        .append(" exits=").append(previewExitCount)
+        .append(" resets=").append(previewResetCount)
+        .append(" exitPending=").append(previewExitPending)
         .append("\n  anim-snapshot-capture: last=").append(snapshotLastCapture)
         .append(" durationMs=").append(snapshotLastDurationMs)
         .append(" captures=").append(snapshotCaptureCount)
@@ -391,6 +418,8 @@ final class Animations {
     status("anim-message (experimental)", "installed (hierarchy observer)");
     status("anim-folder-switch", "installed");
     status("anim-bottom-nav (experimental)", "installed (touch observer)");
+    // 1.6.1: main-thread stall evidence (anim-main-stall), always on.
+    MainStallWatchdog.start();
     Log.i(TAG, "Animations hooks installed");
   }
 
@@ -593,8 +622,18 @@ final class Animations {
       module.hook(onPostCreate).intercept(chain -> {
         Object result = chain.proceed();
         Activity activity = (Activity) chain.getThisObject();
+        MainStallWatchdog.noteActivity(activity.getClass().getSimpleName());
         try {
-          if (isTrampoline(activity)) {
+          if (isExcludedPreview(activity)) {
+            // 1.6.2: long-press preview / chat sub-screens are completely
+            // hands-off: no decor transform, no suppress, no loadshed,
+            // no layers. LINE presents/dismisses them itself.
+            transitionExcludedCount++;
+            previewEnterCount++;
+            previewLast = "enter-excluded " + activity.getClass().getSimpleName();
+            lastTransition = "excluded preview " + activity.getClass().getSimpleName();
+            forceResetTouchState(activity, "preview-enter");
+          } else if (isTrampoline(activity)) {
             transitionExcludedCount++;
             lastTransition = "excluded trampoline " + activity.getClass().getSimpleName();
           } else if (isChatActivity(activity) && iosPushSystemChat()) {
@@ -667,12 +706,34 @@ final class Animations {
       module.hook(finish).intercept(chain -> {
         Activity activity = (Activity) chain.getThisObject();
         try {
+          if (isExcludedPreview(activity)) {
+            // 1.6.2: preview dismisses with LINE's own transition, right
+            // now -- never delayed by our pop, never suppressed. Clear
+            // every touch state so the list underneath takes touches.
+            previewExitCount++;
+            previewExitPending = true;
+            previewLast = "exit-excluded " + activity.getClass().getSimpleName();
+            forceResetTouchState(activity, "preview-exit");
+            sweepStaleLayers(activity, "preview-exit", false);
+            return chain.proceed();
+          }
+          // 1.5.9: a chat finishing by any path other than swipe-back
+          // (back button, system gesture) must not leave tracking/
+          // dragging armed for the list underneath.
+          if (!swipeFinishing.contains(activity) && !swipeCompleting
+              && (swipeTracking || swipeDragging)) {
+            // 1.6.0: any finish is a transition; tracking never survives.
+            resetSwipeState(activity, "finish");
+          }
           if (swipeFinishing.contains(activity)) {
             // Swipe-back already slid the chat fully off-screen: no system pop,
             // no delayed programmatic pop, just finish atomically.
             suppressSystemTransition(activity);
             return chain.proceed();
           }
+          // 1.6.1: a finishing screen must not hand stale Sakura layers
+          // to whatever is underneath / resumes next.
+          if (!swipeCompleting) sweepStaleLayers(activity, "finish", false);
           if (isTrampoline(activity)) return chain.proceed();
           if (isChatActivity(activity) && !noTransitionActive()
               && !iosPushSystemChat()) {
@@ -731,6 +792,7 @@ final class Animations {
       module.hook(override).intercept(chain -> {
         if (Boolean.TRUE.equals(internalOverride.get())) return chain.proceed();
         Activity activity = (Activity) chain.getThisObject();
+        if (isExcludedPreview(activity)) return chain.proceed();
         if (swipeFinishing.contains(activity)) return chain.proceed(new Object[] {0, 0});
         if (iosPushSystemChat()) {
           // 1.5.8: LINE's own override during a system-window chat
@@ -773,6 +835,7 @@ final class Animations {
         module.hook(override).intercept(chain -> {
           if (Boolean.TRUE.equals(internalOverride.get())) return chain.proceed();
           Activity activity = (Activity) chain.getThisObject();
+          if (isExcludedPreview(activity)) return chain.proceed();
           if (swipeFinishing.contains(activity)) {
             return chain.proceed(new Object[] {chain.getArg(0), 0, 0});
           }
@@ -807,10 +870,19 @@ final class Animations {
       module.hook(onPause).intercept(chain -> {
         try {
           Activity paused = (Activity) chain.getThisObject();
+          if (isExcludedPreview(paused)) {
+            previewExitPending = true;
+            previewLast = "pause-excluded " + paused.getClass().getSimpleName();
+            forceResetTouchState(paused, "preview-pause");
+          }
           // No snapshot capture on pause (0.6.5): by then the enter transition is
           // already sliding the list, which produced the offset snapshot.
           removeReturnCover(paused, "pause");
           onSwipeActivityPaused(paused);
+          // 1.6.1: after swipe reset, sweep any layer it could not reach.
+          // Completing/finishing swipe-back keeps its layers until destroy
+          // (atomic frame preservation).
+          sweepStaleLayers(paused, "pause", keepActiveSwipeLayers(paused));
         } catch (Throwable ignored) {
         }
         return chain.proceed();
@@ -824,7 +896,9 @@ final class Animations {
       onStop.setAccessible(true);
       module.hook(onStop).intercept(chain -> {
         try {
-          onSwipeActivityPaused((Activity) chain.getThisObject());
+          Activity stopped = (Activity) chain.getThisObject();
+          onSwipeActivityPaused(stopped);
+          sweepStaleLayers(stopped, "stop", keepActiveSwipeLayers(stopped));
         } catch (Throwable ignored) {
         }
         return chain.proceed();
@@ -840,7 +914,12 @@ final class Animations {
         Activity activity = (Activity) chain.getThisObject();
         Object result = chain.proceed();
         try {
-          onSwipeActivityDestroyed(activity);
+          boolean wasFinishing = onSwipeActivityDestroyed(activity);
+          // 1.6.1: sweep the dying decor too — except the atomic
+          // swipe-finish frame, which must die exactly as presented
+          // (1.5.3 flash fix); its window is already gone.
+          if (!wasFinishing) sweepStaleLayers(activity, "destroy", false);
+          SakuraView.pruneOrphans();
         } catch (Throwable ignored) {
         }
         return result;
@@ -1074,11 +1153,21 @@ final class Animations {
   private static boolean isChatDestination(Intent intent) {
     if (intent.getComponent() == null) return false;
     String dest = intent.getComponent().getClassName();
-    return dest.contains(".chathistory.") || dest.endsWith("ChatHistoryActivity")
-        || dest.endsWith("ChatHistoryActivityLaunchActivity");
+    // 1.6.2: ONLY the real chat (or its launch trampoline). The old
+    // contains(".chathistory.") also matched ChatHistoryPreviewActivity,
+    // so long-press preview got the chat system-window/suppress path.
+    return dest.endsWith(".ChatHistoryActivity")
+        || dest.endsWith(".ChatHistoryActivityLaunchActivity");
   }
 
   private static void onActivityStarted(Activity caller, Intent intent) {
+    // 1.6.0: any activity transition kills tracking immediately (chat ->
+    // menu/preview included). A maybe-gesture never survives navigation.
+    if (swipeTracking && !swipeDragging && !swipeCompleting) {
+      resetSwipeState(caller, "activity-transition");
+    }
+    // 1.6.1: transitions also sweep the caller's stale Sakura layers.
+    sweepStaleLayers(caller, "transition", keepActiveSwipeLayers(caller));
     if (intent.getComponent() == null) return; // Implicit/external: leave alone.
     if (!EffectSettings.LINE_PACKAGE.equals(intent.getComponent().getPackageName())) return;
     String dest = intent.getComponent().getClassName();
@@ -1090,6 +1179,15 @@ final class Animations {
     }
     String lower = dest.toLowerCase();
     if (lower.contains("splash") || lower.contains("launcher")) return;
+    if (isExcludedPreviewName(dest)) {
+      // 1.6.2: preview/menu sub-screens keep LINE's own transition;
+      // do not suppress, loadshed, or transform anything for them.
+      transitionExcludedCount++;
+      previewLast = "start-excluded " + simple;
+      lastTransition = "excluded preview " + simple;
+      forceResetTouchState(caller, "preview-start");
+      return;
+    }
     if (isChatDestination(intent) && iosPushSystemChat()) {
       // 1.5.8: system window slide. Set the open pair on the caller right
       // after startActivity (documented point; caller may be the chat
@@ -1144,6 +1242,7 @@ final class Animations {
   }
 
   private static boolean shouldAnimateEnter(Activity activity) {
+    if (isExcludedPreview(activity)) return false;
     if (settings.animSpeedPercent <= 0) return false;
     if (isSplashOrLauncher(activity) || isTrampoline(activity)) return false;
     Activity previous = lastResumed.get();
@@ -1505,6 +1604,30 @@ final class Animations {
     // Falling particles are a full-screen redraw every frame; pausing them during the
     // ~300ms transition is the single biggest frame-budget saver.
     SakuraView.setTransitionPaused(running);
+    if (running) {
+      // 1.6.1 loadshed cap: no legit transition runs anywhere near 3s
+      // (enter wait cap 350ms + slide ~250ms, pop timeout 900ms). If the
+      // end/cancel/safety path that should resume loadshed never fires
+      // (interrupted animator, generation superseded, pause mid-enter),
+      // force-resume so GONE overlays / deferred work cannot linger and
+      // read as a stuck screen. Swipe drag/completing owns its own
+      // restore and is exempt.
+      final int generation = ++transitionLoadshedGeneration;
+      mainHandler.postDelayed(() -> {
+        if (generation != transitionLoadshedGeneration || !transitionRunning) return;
+        if (swipeDragging || swipeCompleting || !swipeFinishing.isEmpty()) return;
+        loadshedForceResumes++;
+        transitionRunning = false;
+        SakuraView.setTransitionPaused(false);
+        SakuraView.setOverlayHidden(false);
+        Activity resumed = lastResumed.get();
+        if (resumed != null && !resumed.isFinishing() && !resumed.isDestroyed()) {
+          sweepStaleLayers(resumed, "loadshed-cap", false);
+        }
+      }, 3000);
+    } else {
+      transitionLoadshedGeneration++; // disarm the cap
+    }
   }
 
   private static void recordTransitionHistory(
@@ -1591,15 +1714,86 @@ final class Animations {
 
   /** Removes any dim overlay left by older versions; we no longer create one. */
   private static void removeDim(Activity activity) {
+    sweepStaleLayers(activity, "dim", keepActiveSwipeLayers(activity));
+  }
+
+  /** True while this activity's swipe layers are legitimately on screen. */
+  private static boolean keepActiveSwipeLayers(Activity activity) {
+    return activity != null
+        && swipeActivity.get() == activity
+        && (swipeDragging || swipeCompleting || swipeFinishing.contains(activity));
+  }
+
+  /**
+   * 1.6.1 stale-layer sweep: removes every Sakura-added non-interactive
+   * layer (swipe snapshot/backdrop = DIM_TAG, edge shadow, return cover)
+   * from this activity's decor, including duplicates and orphans whose
+   * static field was already nulled — the exact shape that can leave a
+   * transparent full-screen view over LINE eating touches. Falling
+   * overlays are re-asserted touch-through but kept (SakuraModule owns
+   * their lifecycle); interactive layers (category strip, settings
+   * fallback row, dialogs) are not touched here. Runs on resume / pause /
+   * stop / destroy / finish / transition start / cleanup, so cleanup no
+   * longer depends on one animator end-action firing. Returns removals.
+   */
+  private static int sweepStaleLayers(
+      Activity activity, String reason, boolean keepActiveSwipe) {
+    int removed = 0;
     try {
-      View decor = activity.getWindow() != null ? activity.getWindow().peekDecorView() : null;
-      if (!(decor instanceof ViewGroup)) return;
-      View dim = ((ViewGroup) decor).findViewWithTag(DIM_TAG);
-      if (dim != null && dim.getParent() instanceof ViewGroup) {
-        ((ViewGroup) dim.getParent()).removeView(dim);
+      if (activity == null || activity.getWindow() == null) return 0;
+      View decor = activity.getWindow().peekDecorView();
+      if (!(decor instanceof ViewGroup)) return 0;
+      ViewGroup decorGroup = (ViewGroup) decor;
+      for (int i = decorGroup.getChildCount() - 1; i >= 0; i--) {
+        View child = decorGroup.getChildAt(i);
+        if (child instanceof SakuraView) {
+          SakuraView.makeTouchThrough(child);
+          continue;
+        }
+        Object tag = child.getTag();
+        boolean ours = DIM_TAG.equals(tag) || SHADOW_TAG.equals(tag)
+            || RETURN_COVER_TAG.equals(tag);
+        if (!ours) continue;
+        if (keepActiveSwipe
+            && (child == swipeSnapshotView || child == swipeBackdrop
+                || child == swipeShadow)) {
+          SakuraView.makeTouchThrough(child);
+          continue;
+        }
+        if (!keepActiveSwipe && child == returnCoverView) {
+          // Let removeReturnCover do bitmap bookkeeping when it owns it;
+          // fall through to direct removal if it declines (owner mismatch).
+          removeReturnCover(activity, "sweep-" + reason);
+          if (child.getParent() == null) {
+            removed++;
+            continue;
+          }
+        }
+        endLayer(child);
+        decorGroup.removeView(child);
+        if (child instanceof ImageView) ((ImageView) child).setImageBitmap(null);
+        if (child == swipeSnapshotView) swipeSnapshotView = null;
+        if (child == swipeBackdrop) swipeBackdrop = null;
+        if (child == swipeShadow) swipeShadow = null;
+        if (child == returnCoverView) {
+          returnCoverView = null;
+          if (returnCoverShownBitmap != null
+              && returnCoverShownBitmap == returnCoverBitmap) {
+            returnCoverBitmap = null;
+            pendingReturnCoverAt = 0;
+          }
+          returnCoverShownBitmap = null;
+        }
+        removed++;
       }
     } catch (Throwable ignored) {
     }
+    if (removed > 0) {
+      staleLayersRemoved += removed;
+      lastStaleLayerSweep = reason + " x" + removed + " @"
+          + activity.getClass().getSimpleName();
+    }
+    return removed;
   }
 
   private static void runEnterAnimation(Activity activity) {
@@ -1807,12 +2001,9 @@ final class Animations {
     // 1.5.5: the snapshot layer belongs to swipe-back only. A leftover
     // snapshot view in this decor (interrupted swipe/cleanup race) would
     // sit under the sliding chat and read as list/chat overlap on enter.
-    if (!swipeDragging && !swipeCompleting && swipeSnapshotView != null
-        && swipeSnapshotView.getParent() == decor) {
-      ((ViewGroup) decor).removeView(swipeSnapshotView);
-      endLayer(swipeSnapshotView);
-      swipeSnapshotView = null;
-      snapshotLastCapture = "leftover snapshot layer removed on enter";
+    if (!swipeDragging && !swipeCompleting
+        && sweepStaleLayers(activity, "enter", false) > 0) {
+      snapshotLastCapture = "leftover swipe layer removed on enter";
     }
     SakuraView.registerFound(decor);
     Activity prev1 = previousActivity.get();
@@ -1913,6 +2104,7 @@ final class Animations {
   }
 
   private static boolean shouldAnimatePop(Activity activity) {
+    if (isExcludedPreview(activity)) return false;
     if (settings.animSpeedPercent <= 0) return false;
     if (isChatActivity(activity)) {
       // Chat pop: decor slides back out (translation only, no shrink).
@@ -2022,7 +2214,46 @@ final class Animations {
   // ---- resume-time wiring -----------------------------------------------------
 
   private static void onActivityResumed(Activity activity) {
+    MainStallWatchdog.noteActivity(activity.getClass().getSimpleName());
+    if (isExcludedPreview(activity)) {
+      // 1.6.2: hands-off. Do not become lastResumed (the list/chat
+      // underneath stays the tracked screen), add no layers, arm
+      // nothing; just make sure no touch state survives into preview.
+      previewLast = "resume-excluded " + activity.getClass().getSimpleName();
+      forceResetTouchState(activity, "preview-resume");
+      sweepStaleLayers(activity, "preview-resume", false);
+      return;
+    }
     if (isTrampoline(activity)) return; // Forwards and finishes; not a real screen.
+    if (isMainActivity(activity) && previewExitPending) {
+      // 1.6.2: first list resume after a preview dismiss: reset ALL
+      // touch/swipe state and sweep the list decor before it takes
+      // touches, whatever state the preview round-trip left behind.
+      previewExitPending = false;
+      previewLast = "main-resume-after-preview reset";
+      forceResetTouchState(activity, "main-after-preview");
+      sweepStaleLayers(activity, "main-after-preview", false);
+      resetContentTransform(activity);
+      resetDecorTransform(activity);
+    }
+    // 1.6.1: the resumed screen starts clean — no snapshot/backdrop/
+    // shadow/cover from an earlier gesture or transition may sit over it.
+    // An in-flight swipe owned by this same activity keeps its layers.
+    sweepStaleLayers(activity, "resume", keepActiveSwipeLayers(activity));
+    // 1.5.9: returning to the chat list (or any non-chat screen) with
+    // tracking/dragging still armed means the chat gesture ended
+    // without UP/CANCEL reaching us. Clear it before the list takes
+    // touches. Completing swipe-back is exempt (atomic, own watchdog).
+    // 1.6.0 hard rule: tracking/dragging is valid ONLY while its owner
+    // chat is the resumed top activity. ANY other activity resuming
+    // (list, menu, preview, another chat) clears it immediately,
+    // regardless of touches. Completing swipe-back stays exempt inside
+    // resetSwipeState.
+    if ((swipeTracking || swipeDragging)
+        && swipeActivity.get() != activity) {
+      resetSwipeState(activity, isMainActivity(activity)
+          ? "main-resume" : "resume-other-activity");
+    }
     Activity previousResumed = lastResumed.get();
     boolean swipeReturn = isMainActivity(activity)
         && (hasPendingReturnCover() || swipeCompleting
@@ -2047,7 +2278,8 @@ final class Animations {
       previousActivity = new WeakReference<>(previousResumed);
     }
     lastResumed = new WeakReference<>(activity);
-    if (isChatActivity(activity)) {
+    noteSwipeStackResume(activity);
+    if (isSwipeEligible(activity)) {
       try {
         View decor = activity.getWindow() != null ? activity.getWindow().peekDecorView() : null;
         swipeDecor = new WeakReference<>(decor);
@@ -2111,8 +2343,133 @@ final class Animations {
   }
 
   private static boolean isChatActivity(Activity activity) {
-    String name = activity.getClass().getName();
-    return name.endsWith(".ChatHistoryActivity") || name.contains(".chathistory.");
+    // 1.6.0: ONLY the real chat screen. ChatHistoryPreviewActivity and
+    // other .chathistory. sub-screens used to count as "chat", so swipe
+    // tracking could arm/refresh there and survive chat->preview->back
+    // with the list touch-blocked (1.5.9 recurrence).
+    return activity.getClass().getName().endsWith(".ChatHistoryActivity");
+  }
+
+  /**
+   * 1.6.2: long-press message preview and chat sub-screens (preview,
+   * chat menu, any other .chathistory. activity that is not the real
+   * chat or its launch trampoline) are excluded COMPLETELY: no swipe
+   * arming/consuming, no transition decor/suppress, no loadshed, no
+   * Sakura layers. User repro: long-press chat -> preview -> dismiss
+   * left the list frozen/untouchable with main-stall none (touch
+   * blocked, not a freeze); preview had been routed through the chat
+   * destination/overlay paths by ".chathistory." contains checks.
+   */
+  private static boolean isExcludedPreview(Activity activity) {
+    return activity != null && isExcludedPreviewName(activity.getClass().getName());
+  }
+
+  private static boolean isExcludedPreviewName(String name) {
+    if (name == null) return false;
+    String simple = name.substring(name.lastIndexOf('.') + 1);
+    if (simple.contains("Preview") || simple.contains("ChatMenu")) return true;
+    return name.contains(".chathistory.")
+        && !name.endsWith(".ChatHistoryActivity")
+        && !name.endsWith(".ChatHistoryActivityLaunchActivity");
+  }
+
+  // 1.6.3: swipe-back on every subpage, main tabs excluded (user choice).
+  // Chat keeps its exact 1.6.2 behaviour; subpages additionally require a
+  // live activity underneath in our resume stack, so a deep-linked root
+  // page can never be swiped into exiting LINE.
+  private static final java.util.List<WeakReference<Activity>> swipeBackStack =
+      new ArrayList<>();
+  private static volatile int swipeCompletedChatCount;
+  private static volatile int swipeCompletedSubpageCount;
+
+  private static void noteSwipeStackResume(Activity activity) {
+    try {
+      // Prune dead entries, then: already in stack = returning to it
+      // (pop everything above); otherwise push as the new top.
+      for (int i = swipeBackStack.size() - 1; i >= 0; i--) {
+        Activity a = swipeBackStack.get(i).get();
+        if (a == null || a.isDestroyed()) swipeBackStack.remove(i);
+      }
+      for (int i = swipeBackStack.size() - 1; i >= 0; i--) {
+        if (swipeBackStack.get(i).get() == activity) {
+          while (swipeBackStack.size() > i + 1) {
+            swipeBackStack.remove(swipeBackStack.size() - 1);
+          }
+          return;
+        }
+      }
+      swipeBackStack.add(new WeakReference<>(activity));
+      while (swipeBackStack.size() > 16) swipeBackStack.remove(0);
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private static int swipeStackDepth() {
+    return swipeBackStack.size();
+  }
+
+  /** Activity directly underneath {@code activity} in the resume stack. */
+  private static Activity swipePrevious(Activity activity) {
+    for (int i = swipeBackStack.size() - 1; i >= 0; i--) {
+      if (swipeBackStack.get(i).get() == activity) {
+        for (int j = i - 1; j >= 0; j--) {
+          Activity below = swipeBackStack.get(j).get();
+          if (below != null && !below.isDestroyed() && !below.isFinishing()) {
+            return below;
+          }
+        }
+        return null;
+      }
+    }
+    Activity previous = previousActivity.get();
+    return previous != null && previous != activity && !previous.isDestroyed()
+        && !previous.isFinishing() ? previous : null;
+  }
+
+  /**
+   * Subpages whose own horizontal gestures / capture flows must win:
+   * calls, camera/QR, media viewers & players (horizontal paging),
+   * maps (pan), drawing editors, dialogs/popups, auth flows, splash.
+   * Preview/chat-menu stay excluded via isExcludedPreview (1.6.2).
+   */
+  private static boolean isSwipeExcludedSubpage(Activity activity) {
+    String name = activity.getClass().getName().toLowerCase();
+    String[] blocked = {
+        "voip", "callactivity", "videocall", "voicecall", "camera",
+        "qrcode", "qr_code", "scanner", "barcode", "dialog", "popup",
+        "permission", "login", "registration", "verification", "captcha",
+        "photoview", "imageview", "mediaview", "gallery", "album",
+        "videoplayer", "movieplayer", "mapactivity", "drawing",
+        "imageedit", "photoedit", "webview", "browseractivity"};
+    for (String token : blocked) {
+      if (name.contains(token)) return true;
+    }
+    // Dialog-like (wrap-content) windows keep LINE's own presentation.
+    try {
+      Window window = activity.getWindow();
+      if (window == null) return true;
+      android.view.WindowManager.LayoutParams attrs = window.getAttributes();
+      if (attrs.width != android.view.WindowManager.LayoutParams.MATCH_PARENT
+          && attrs.width != 0) {
+        return true;
+      }
+    } catch (Throwable ignored) {
+      return true;
+    }
+    return false;
+  }
+
+  private static boolean isSwipeEligible(Activity activity) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+      return false;
+    }
+    if (isChatActivity(activity)) return true;
+    if (isMainActivity(activity) || isExcludedPreview(activity)
+        || isTrampoline(activity) || isSplashOrLauncher(activity)) {
+      return false;
+    }
+    if (isSwipeExcludedSubpage(activity)) return false;
+    return swipePrevious(activity) != null;
   }
 
 
@@ -2144,6 +2501,22 @@ final class Animations {
   private static boolean swipeTracking;
   private static boolean swipeDragging;
   private static boolean swipeCompleting;
+  // 1.5.9 touch watchdog: a DOWN that arms tracking (or a drag) whose
+  // MOVE/UP never reaches the hooks -- system gesture, activity finished
+  // by another path, stale decor dispatch -- used to leave the state
+  // stuck forever ("tracking mid-screen" in diagnostics) and could keep
+  // swallowing touches on the chat list. Tracking is only a maybe-gesture
+  // (long-press holds included), so it expires quickly; a real drag gets
+  // longer so a finger held still mid-drag is not cut off early.
+  // 1.6.0: ABSOLUTE tracking lifetime. Tracking is a maybe-gesture; if it
+  // has not become a drag within this window it is cancelled outright.
+  // MOVE never refreshes it (1.5.9 idle watchdog was kept alive forever
+  // by the user swiping the stuck list).
+  private static final long SWIPE_TRACKING_TIMEOUT_MS = 700L;
+  private static long swipeTrackingStartedAtMs;
+  private static final long SWIPE_DRAGGING_TIMEOUT_MS = 4000L;
+  private static long swipeLastTouchAtMs;
+  private static int swipeWatchdogGeneration;
   // Activities whose swipe-back release is finishing: no reset/restore/transition
   // may touch them until onDestroy (0.6.7 atomic release).
   private static final Set<Activity> swipeFinishing =
@@ -2444,6 +2817,8 @@ final class Animations {
   private static boolean touchClassIsChat;
   private static boolean touchClassIsMainName;
   private static boolean touchClassIsTrampoline;
+  private static boolean touchClassIsExcludedPreview;
+  private static boolean touchClassIsSwipeEligible;
   private static WeakReference<Activity> touchMetricsActivity = new WeakReference<>(null);
   private static float touchDensity;
   private static int touchHeightPx;
@@ -2455,6 +2830,8 @@ final class Animations {
     touchClassIsChat = isChatActivity(activity);
     touchClassIsMainName = activity.getClass().getSimpleName().contains("MainActivity");
     touchClassIsTrampoline = isTrampoline(activity);
+    touchClassIsExcludedPreview = isExcludedPreview(activity);
+    touchClassIsSwipeEligible = isSwipeEligible(activity);
   }
 
   /** Cached density/height/touch-slop; forceRefresh on DOWN picks up rotation. */
@@ -2498,7 +2875,10 @@ final class Animations {
           // observers must never break dispatch
         }
         try {
-          observeTapAndScroll(activity, event);
+          // 1.6.2: preview touches are never observed/armed; a list
+          // long-press must not arm anything either (observe only
+          // records tap origin, swipe arming is chat-only below).
+          if (!isExcludedPreview(activity)) observeTapAndScroll(activity, event);
         } catch (Throwable ignored) {
         }
         try {
@@ -2537,7 +2917,18 @@ final class Animations {
           if (activity != null) {
             classifyTouchActivity(activity);
           }
-          if (activity != null && touchClassIsChat) {
+          // 1.5.9: a stale chat decor must never route another screen's
+          // touches (e.g. the chat list after returning) into swipe-back
+          // as if they happened in the chat. Only the currently resumed,
+          // live chat activity may consume through this path.
+          boolean liveChat = activity != null && touchClassIsSwipeEligible
+              && activity == lastResumed.get()
+              && !activity.isFinishing() && !activity.isDestroyed();
+          if (activity != null && touchClassIsSwipeEligible && !liveChat
+              && (swipeTracking || swipeDragging)) {
+            resetSwipeState(activity, "stale-decor-touch");
+          }
+          if (liveChat) {
             try {
               Boolean consumed = handleSwipeTouch(
                   activity, (MotionEvent) chain.getArg(0), chain);
@@ -2557,6 +2948,121 @@ final class Animations {
     }
   }
 
+  /** Arm the watchdog. Tracking: absolute cap from DOWN, never refreshed. */
+  private static void armSwipeWatchdog(Activity activity) {
+    swipeLastTouchAtMs = SystemClock.elapsedRealtime();
+    if (!swipeDragging) swipeTrackingStartedAtMs = swipeLastTouchAtMs;
+    final int generation = ++swipeWatchdogGeneration;
+    scheduleSwipeWatchdog(activity, generation, swipeDragging
+        ? SWIPE_DRAGGING_TIMEOUT_MS : SWIPE_TRACKING_TIMEOUT_MS);
+  }
+
+  private static void scheduleSwipeWatchdog(
+      Activity activity, int generation, long delayMs) {
+    mainHandler.postDelayed(() -> {
+      if (generation != swipeWatchdogGeneration) return;
+      if (!swipeTracking && !swipeDragging) return;
+      if (swipeCompleting || swipeFinishing.contains(activity)) return;
+      if (!swipeDragging) {
+        // Absolute cap: age measured from the DOWN that armed tracking.
+        // Touches/MOVEs since then do not extend it, period.
+        long ageMs = SystemClock.elapsedRealtime() - swipeTrackingStartedAtMs;
+        if (ageMs < SWIPE_TRACKING_TIMEOUT_MS) {
+          scheduleSwipeWatchdog(activity, generation,
+              SWIPE_TRACKING_TIMEOUT_MS - ageMs);
+          return;
+        }
+        resetSwipeState(activity, "tracking-absolute-cap");
+        return;
+      }
+      long idleMs = SystemClock.elapsedRealtime() - swipeLastTouchAtMs;
+      if (idleMs < SWIPE_DRAGGING_TIMEOUT_MS) {
+        scheduleSwipeWatchdog(activity, generation,
+            SWIPE_DRAGGING_TIMEOUT_MS - idleMs);
+        return;
+      }
+      resetSwipeState(activity, "watchdog-dragging-timeout");
+    }, delayMs);
+  }
+
+  private static void disarmSwipeWatchdog() {
+    swipeWatchdogGeneration++;
+  }
+
+  /**
+   * Clear stuck tracking/dragging state and record why, so diagnostics
+   * (anim-swipe-back-last) show the reset reason instead of a stale
+   * "tracking ..." line. Completing/finishing swipe-back is atomic and
+   * owned by its own release/finish watchdogs; never touched here.
+   * Returns true if any state was cleared.
+   */
+  /**
+   * 1.6.2: unconditional touch-state reset for the preview round-trip.
+   * Unlike resetSwipeState this also clears completing/finishing (a
+   * preview dismiss must never inherit a stuck completing consumer),
+   * ends loadshed, and sweeps the current screen's stale layers.
+   */
+  private static void forceResetTouchState(Activity activity, String reason) {
+    previewResetCount++;
+    boolean had = swipeTracking || swipeDragging || swipeCompleting
+        || !swipeFinishing.isEmpty() || swipeContent != null;
+    try {
+      disarmSwipeWatchdog();
+      swipeReleaseGeneration++;
+      cancelSwipeReleaseAnimator();
+      Activity owner = swipeActivity.get();
+      swipeTracking = false;
+      swipeDragging = false;
+      swipeCompleting = false;
+      swipeFinishing.clear();
+      finishingAnimated.clear();
+      pendingEnter.remove(activity);
+      recycleSwipeVelocity();
+      if (owner != null && owner != activity && !owner.isDestroyed()) {
+        cleanupSwipeViews(owner, true);
+      }
+      if (activity != null) cleanupSwipeViews(activity, true);
+      swipeActivity = new WeakReference<>(null);
+      transitionRunning = false;
+      transitionLoadshedGeneration++;
+      SakuraView.setTransitionPaused(false);
+      SakuraView.setOverlayHidden(false);
+      lastSwipeBack = "reset (" + reason + ") had=" + had;
+    } catch (Throwable t) {
+      Log.w(TAG, "forceResetTouchState failed", t);
+      swipeTracking = false;
+      swipeDragging = false;
+      swipeCompleting = false;
+    }
+  }
+
+  private static boolean resetSwipeState(Activity activity, String reason) {
+    if (swipeCompleting) return false;
+    Activity owner = swipeActivity.get();
+    if (owner != null && swipeFinishing.contains(owner)) return false;
+    if (!swipeTracking && !swipeDragging && swipeContent == null) return false;
+    disarmSwipeWatchdog();
+    long trackAgeMs = swipeTrackingStartedAtMs == 0 ? -1
+        : SystemClock.elapsedRealtime() - swipeTrackingStartedAtMs;
+    lastSwipeBack = "reset (" + reason + ") owner="
+        + (owner != null ? owner.getClass().getSimpleName() : "none")
+        + " trackAgeMs=" + trackAgeMs
+        + " dragging=" + swipeDragging;
+    if (swipeDragging || swipeContent != null) {
+      resetSwipe(owner != null ? owner : activity, true);
+    } else {
+      swipeTracking = false;
+      recycleSwipeVelocity();
+    }
+    swipeTracking = false;
+    swipeDragging = false;
+    if (owner == null || owner == activity || owner.isDestroyed()
+        || owner.isFinishing()) {
+      swipeActivity = new WeakReference<>(null);
+    }
+    return true;
+  }
+
   /**
    * Returns TRUE/FALSE when the gesture machinery consumed the event, or null to let
    * LINE dispatch it normally. Only left-edge, horizontal-dominant drags in a chat room
@@ -2570,6 +3076,45 @@ final class Animations {
       throws Throwable {
     if (swipeSyntheticCancel) return null;
     int action = event.getActionMasked();
+    // 1.6.2: preview/sub-screens and the chat list itself are NEVER
+    // consumed by Sakura. Any leftover state is cleared and the event
+    // passes through untouched (long-press preview repro).
+    if (isExcludedPreview(activity) || isMainActivity(activity)) {
+      if (swipeTracking || swipeDragging || swipeCompleting) {
+        forceResetTouchState(activity, isMainActivity(activity)
+            ? "main-touch" : "preview-touch");
+      }
+      return null;
+    }
+    // 1.5.9 stale-state nets (watchdog is primary; these cover a busy
+    // main thread delaying it): a fresh DOWN long after the last touch
+    // of a tracked/dragged gesture means that gesture ended without us
+    // seeing UP/CANCEL -- clear it before arming the new one. An UP/
+    // CANCEL landing on a different activity than the gesture owner
+    // likewise ends the gesture; never leave it armed.
+    if ((swipeTracking || swipeDragging) && !swipeCompleting) {
+      Activity owner = swipeActivity.get();
+      // 1.6.0: a touch on ANY activity other than the owner chat clears
+      // the state and passes through; it never refreshes any timer.
+      // (Exempt: the DOWN that interrupts a snap-back on the owner.)
+      if (owner != null && owner != activity) {
+        resetSwipeState(activity, "touch-other-activity");
+        return null;
+      }
+      if (owner != null && owner != lastResumed.get()) {
+        resetSwipeState(activity, "owner-not-resumed");
+        return null;
+      }
+      // Absolute tracking cap, checked on every event too (busy main
+      // thread may delay the watchdog runnable).
+      if (swipeTracking && !swipeDragging
+          && SystemClock.elapsedRealtime() - swipeTrackingStartedAtMs
+              > SWIPE_TRACKING_TIMEOUT_MS) {
+        resetSwipeState(activity, "tracking-absolute-cap");
+        if (action != MotionEvent.ACTION_DOWN) return null;
+        // A fresh DOWN falls through and may arm a new gesture below.
+      }
+    }
     // Fast filter before any logic (0.9.5): once a gesture is neither tracked
     // (vertical scroll / bottom-strip start already ruled swipe out) nor
     // dragging, its MOVE flood can never start a swipe -- tracking is only
@@ -2578,7 +3123,9 @@ final class Animations {
       return null;
     }
     if (!settings.swipeBack) {
-      if (swipeDragging && swipeActivity.get() == activity) resetSwipe(activity, true);
+      if (swipeTracking || swipeDragging) {
+        resetSwipeState(activity, "swipe-back-off");
+      }
       return null;
     }
     // Dedupe: activity + decor hooks can both see the same MotionEvent.
@@ -2593,6 +3140,23 @@ final class Animations {
       // including in a different chat than the one that got stuck.
       long elapsedMs = swipeReleaseStartNanos == 0 ? 0
           : (System.nanoTime() - swipeReleaseStartNanos) / 1_000_000L;
+      // 1.5.9: completing state may only consume touches on the chat
+      // being swiped away. If the user is already touching another
+      // screen (chat list), let it through; recover the stuck state
+      // once it is clearly overdue.
+      classifyTouchActivity(activity);
+      if (swipeActivity.get() != activity) {
+        if (elapsedMs > 1500) {
+          Activity stuckOther = swipeActivity.get() != null
+              ? swipeActivity.get() : activity;
+          markSwipeRelease("touch-recover-other-screen");
+          swipeFinishing.remove(stuckOther);
+          swipeCompleting = false;
+          lastSwipeBack = "reset (completing-other-screen)";
+          cleanupSwipeViews(stuckOther, true);
+        }
+        return null;
+      }
       if (elapsedMs <= 3000) return Boolean.TRUE;
       Activity stuck = swipeActivity.get() != null ? swipeActivity.get() : activity;
       markSwipeRelease("touch-recover");
@@ -2602,8 +3166,15 @@ final class Animations {
       if (stuck != activity) return null;
     }
     classifyTouchActivity(activity);
-    if (!touchClassIsChat || touchClassIsTrampoline || activity.isFinishing()) {
-      if (swipeDragging && swipeActivity.get() == activity) resetSwipe(activity, true);
+    if (!touchClassIsSwipeEligible || touchClassIsTrampoline
+        || activity.isFinishing()) {
+      // 1.5.9: any touch outside a live chat ends leftover tracking/
+      // dragging instead of letting it linger and interfere with the
+      // list; the touch itself always passes through untouched.
+      if (swipeTracking || swipeDragging) {
+        resetSwipeState(activity, activity.isFinishing()
+            ? "finishing-touch" : "non-eligible-touch");
+      }
       return null;
     }
     // Cached metrics; refreshed on DOWN so rotation between gestures is seen,
@@ -2631,6 +3202,7 @@ final class Animations {
           if (swipeVelocity == null) swipeVelocity = VelocityTracker.obtain();
           else swipeVelocity.clear();
           swipeVelocity.addMovement(event);
+          armSwipeWatchdog(activity);
           lastSwipeBack = "interrupt tx=" + Math.round(tx)
               + " vx=" + Math.round(swipePreservedVelocity);
           return Boolean.TRUE;
@@ -2643,7 +3215,10 @@ final class Animations {
         float downY = event.getY();
         // Coordinate filter: bottom input/keyboard strip starts (non-edge)
         // never arm swipe tracking, so their MOVEs hit the fast filter above.
-        boolean bottomStrip = downY > touchHeightPx - 150f * density;
+        // Chat protects its input/keyboard strip; subpages only their
+        // bottom button bar, so list drags near the bottom still work.
+        float bottomGuardDp = touchClassIsChat ? 150f : 72f;
+        boolean bottomStrip = downY > touchHeightPx - bottomGuardDp * density;
         swipeEdgeStart = downX <= edgePx;
         if (!swipeDragging && (swipeEdgeStart || !bottomStrip)) {
           swipeActivity = new WeakReference<>(activity);
@@ -2654,10 +3229,14 @@ final class Animations {
           if (swipeVelocity == null) swipeVelocity = VelocityTracker.obtain();
           else swipeVelocity.clear(); // Pooled tracker, no per-gesture allocation.
           swipeVelocity.addMovement(event);
+          armSwipeWatchdog(activity);
           lastSwipeBack = "tracking " + (swipeEdgeStart ? "edge" : "mid-screen")
-              + " on " + activity.getClass().getSimpleName();
+              + " " + (touchClassIsChat ? "chat" : "subpage")
+              + " on " + activity.getClass().getSimpleName()
+              + " capMs=" + SWIPE_TRACKING_TIMEOUT_MS;
         } else {
           swipeTracking = false;
+          if (!swipeDragging) disarmSwipeWatchdog();
         }
         return null; // Never consume the down: taps/long-press still work.
       }
@@ -2667,6 +3246,11 @@ final class Animations {
         }
         int index = event.findPointerIndex(swipePointerId);
         if (index < 0) return swipeDragging ? Boolean.TRUE : null;
+        // Only a real drag refreshes its idle watchdog; tracking age is
+        // absolute and MOVE must never extend it.
+        if (swipeDragging) {
+          swipeLastTouchAtMs = SystemClock.elapsedRealtime();
+        }
         float x = event.getX(index);
         float y = event.getY(index);
         if (swipeVelocity != null) swipeVelocity.addMovement(event);
@@ -2678,12 +3262,16 @@ final class Animations {
           // horizontal-dominant drag so vertical scroll and short bubble
           // swipe-reply nudges are not hijacked. A committed rightward drag
           // wins over swipe-reply, matching Telegram.
-          float threshold = swipeEdgeStart ? slop : Math.max(slop * 2f, 28f * density);
-          if (dx > threshold && dx > Math.abs(dy) * 1.6f) {
+          float threshold = swipeEdgeStart ? slop
+              : Math.max(slop * 2f, (touchClassIsChat ? 28f : 36f) * density);
+          float dominance = touchClassIsChat ? 1.6f : 2.0f;
+          if (dx > threshold && dx > Math.abs(dy) * dominance) {
             if (!beginSwipeDrag(activity)) {
               swipeTracking = false;
+              disarmSwipeWatchdog();
               return null;
             }
+            armSwipeWatchdog(activity); // dragging now: idle watchdog
             // Children already saw DOWN/MOVE; cancel them cleanly, then own the gesture.
             MotionEvent cancel = MotionEvent.obtain(
                 event.getDownTime(), event.getEventTime(),
@@ -2696,7 +3284,10 @@ final class Animations {
               cancel.recycle();
             }
           } else {
-            if (Math.abs(dy) > dx && Math.abs(dy) > slop) swipeTracking = false;
+            if (Math.abs(dy) > dx && Math.abs(dy) > slop) {
+              swipeTracking = false;
+              disarmSwipeWatchdog();
+            }
             return null;
           }
         }
@@ -2705,10 +3296,29 @@ final class Animations {
       }
       case MotionEvent.ACTION_POINTER_DOWN: {
         if (swipeDragging && swipeActivity.get() == activity) {
+          disarmSwipeWatchdog();
           snapBackSwipe(activity);
           return Boolean.TRUE;
         }
         swipeTracking = false;
+        disarmSwipeWatchdog();
+        return null;
+      }
+      case MotionEvent.ACTION_POINTER_UP: {
+        // Tracked finger lifted while other fingers remain: the gesture
+        // is over for swipe-back purposes. Dragging snaps back instead
+        // of waiting for a final UP that may target another pointer.
+        int upIndex = event.getActionIndex();
+        if (event.getPointerId(upIndex) == swipePointerId
+            && swipeActivity.get() == activity) {
+          disarmSwipeWatchdog();
+          if (swipeDragging) {
+            snapBackSwipe(activity);
+            return Boolean.TRUE;
+          }
+          swipeTracking = false;
+          recycleSwipeVelocity();
+        }
         return null;
       }
       case MotionEvent.ACTION_UP:
@@ -2727,10 +3337,13 @@ final class Animations {
             }
           }
           swipePreservedVelocity = 0f;
+          disarmSwipeWatchdog();
           finishSwipeDrag(activity, velocityX, action == MotionEvent.ACTION_CANCEL);
           return Boolean.TRUE;
         }
+        // UP/CANCEL always clears tracking, whoever owned it.
         swipeTracking = false;
+        disarmSwipeWatchdog();
         recycleSwipeVelocity();
         return null;
       }
@@ -2783,6 +3396,8 @@ final class Animations {
     // restoring transforms/overlay), which must not undo the overlay hide
     // below or wipe this drag's state.
     cancelSwipeReleaseAnimator();
+    // 1.6.1: no layer from a previous gesture may stack under this drag.
+    sweepStaleLayers(activity, "drag-start", false);
     // 1.5.3 flash fix: swipe-back owns the screen from here. Kill any
     // enter/pop transition still running (its end/safety actions reset
     // transforms mid-drag = overlap flash), and reset the screen
@@ -2793,12 +3408,12 @@ final class Animations {
     pendingEnter.remove(activity);
     composeScrollAmount = 0f;
     composeScrollVelocity = 0f;
-    Activity previous = previousActivity.get();
+    Activity previous = swipePrevious(activity);
     if (previous != null && previous != activity) {
       resetContentTransform(previous);
       View prevContent = contentView(previous);
       if (prevContent != null) endLayer(prevContent);
-      resetListRowTransforms(previous);
+      if (isMainActivity(previous)) resetListRowTransforms(previous);
     }
     resetDecorTransform(activity);
     if (previous != null && previous != activity) resetDecorTransform(previous);
@@ -2842,7 +3457,11 @@ final class Animations {
       }
       // Static snapshot at exact final position (0.6.6): no parallax, no alpha,
       // no backdrop animation. Only the chat layer group translates.
-      Bitmap snapshot = swipeTranslucentActive ? null : listSnapshot;
+      // The snapshot is the chat list: only valid when Main is underneath.
+      // Subpage-over-subpage without translucency degrades to the dark
+      // backdrop instead of revealing the wrong screen.
+      Bitmap snapshot = swipeTranslucentActive ? null
+          : (previous != null && isMainActivity(previous) ? listSnapshot : null);
       if (snapshot != null && !snapshot.isRecycled()) {
         ImageView image = new ImageView(activity);
         image.setImageBitmap(snapshot);
@@ -2850,6 +3469,9 @@ final class Animations {
         // Opaque backing so no window background can bleed through at the edges.
         image.setBackgroundColor(Color.rgb(16, 16, 18));
         image.setTag(DIM_TAG);
+        // 1.6.1: snapshot is purely visual; touches fall through to LINE
+        // (the gesture itself is observed at dispatch, not on this view).
+        SakuraView.makeTouchThrough(image);
         swipeSnapshotView = image;
         decorGroup.addView(image, 0, snapshotParams(activity, decor));
         // Upload the full-res texture now (drag start) so the first revealed
@@ -2863,6 +3485,7 @@ final class Animations {
         swipeBackdrop = new View(activity);
         swipeBackdrop.setBackgroundColor(Color.rgb(16, 16, 18));
         swipeBackdrop.setTag(DIM_TAG);
+        SakuraView.makeTouchThrough(swipeBackdrop);
         decorGroup.addView(swipeBackdrop, 0, fullDecorParams(decor, decor.getWidth()));
       }
       swipeShadow = new View(activity);
@@ -2871,11 +3494,16 @@ final class Animations {
           new int[] {Color.TRANSPARENT,
               Color.argb(Math.round(220f * settings.edgeShadowPercent / 100f), 0, 0, 0)});
       swipeShadow.setBackground(shadow);
+      swipeShadow.setTag(SHADOW_TAG);
+      SakuraView.makeTouchThrough(swipeShadow);
       int shadowWidth = Math.round(28f * density);
       swipeShadow.setTranslationX(-shadowWidth);
       decorGroup.addView(swipeShadow, 1, fullDecorParams(decor, shadowWidth));
     } catch (Throwable t) {
       Log.w(TAG, "Animations swipe backdrop failed", t);
+      // 1.6.1: partial layer stack from a failed setup is removed now;
+      // the drag itself continues over the translucent/dark window.
+      sweepStaleLayers(activity, "drag-setup-failed", false);
     }
     // Moving group: every decor child except snapshot/shadow/backdrop and the
     // falling overlay (GONE). Header/input/floating siblings move with content.
@@ -2889,7 +3517,9 @@ final class Animations {
     } catch (Throwable ignored) {
     }
     startSwipeMeter();
-    lastSwipeBack = "dragging (" + (swipeTranslucentActive ? "translucent live list"
+    lastSwipeBack = "dragging " + (isChatActivity(activity) ? "chat" : "subpage")
+        + " on " + activity.getClass().getSimpleName()
+        + " (" + (swipeTranslucentActive ? "translucent live previous"
         : swipeSnapshotView != null ? "static list snapshot" : "dark backdrop")
         + ", " + (swipeEdgeStart ? "edge" : "mid-screen")
         + ", overlayHidden=" + hiddenCount + ", moving=" + swipeMovingViews.size() + ")";
@@ -2959,7 +3589,8 @@ final class Animations {
         if (child == swipeSnapshotView || child == swipeShadow
             || child == swipeBackdrop) continue;
         if (child instanceof SakuraView) continue;
-        if (DIM_TAG.equals(child.getTag())) continue;
+        if (DIM_TAG.equals(child.getTag()) || SHADOW_TAG.equals(child.getTag())
+            || RETURN_COVER_TAG.equals(child.getTag())) continue;
         if (!swipeMovingViews.contains(child)) {
           // If it appeared mid-drag it has not been translated yet; its
           // original TX is its current TX minus current drag offset is unknown,
@@ -3211,7 +3842,11 @@ final class Animations {
     suppressSystemTransition(activity);
     swipeReleaseStartNanos = System.nanoTime();
     markSwipeRelease("release");
-    lastSwipeBack = "completed (swipe back)";
+    if (isChatActivity(activity)) swipeCompletedChatCount++;
+    else swipeCompletedSubpageCount++;
+    lastSwipeBack = "completed (swipe back) "
+        + (isChatActivity(activity) ? "chat" : "subpage")
+        + " on " + activity.getClass().getSimpleName();
     refreshSwipeMovingViews(activity, swipeContent);
     int width = screenWidth(activity);
     animateSwipeSpring(activity, width, velocityX,
@@ -3326,6 +3961,7 @@ final class Animations {
     if (swipeCleanupInProgress) return;
     swipeCleanupInProgress = true;
     try {
+    disarmSwipeWatchdog(); // 1.5.9: no touch gesture survives cleanup
     swipeReleaseGeneration++; // disarm release end action + watchdog
     cancelSwipeReleaseAnimator();
     if (preserveFinishingFrame) {
@@ -3343,6 +3979,8 @@ final class Animations {
       // Overlay/particles return after the list has presented a few
       // frames, not in the same frame the chat window disappears.
       mainHandler.postDelayed(() -> {
+        transitionRunning = false;
+        transitionLoadshedGeneration++;
         SakuraView.setTransitionPaused(false);
         if (restoreOverlay) SakuraView.setOverlayHidden(false);
       }, 160);
@@ -3365,6 +4003,10 @@ final class Animations {
     swipeBackdrop = null;
     swipeShadow = null;
     swipeSnapshotView = null;
+    // 1.6.1: duplicates/orphans the fields no longer reference go too.
+    // (Also covers animator-cancel cleanup: cancel -> onAnimationEnd ->
+    // end action -> here; and the watchdog path when no end ever fires.)
+    sweepStaleLayers(activity, "cleanup", false);
     if (swipeContent != null) endLayer(swipeContent);
     for (int i = 0; i < swipeMovingViews.size(); i++) {
       try {
@@ -3400,6 +4042,9 @@ final class Animations {
       restoreWindowBg(activity);
     }
     swipeTranslucentActive = false;
+    // 1.6.1: see preserve branch — never leave transitionRunning stuck.
+    transitionRunning = false;
+    transitionLoadshedGeneration++;
     SakuraView.setTransitionPaused(false);
     if (restoreOverlay) SakuraView.setOverlayHidden(false);
     } finally {
@@ -3431,7 +4076,17 @@ final class Animations {
     if (swipeFinishing.contains(activity) || swipeCompleting) return;
     if (swipeActivity.get() == activity
         && (swipeDragging || swipeTracking || swipeContent != null)) {
-      resetSwipe(activity, true);
+      // 1.5.9: record the reason; a paused chat can no longer receive
+      // the gesture's UP, so tracking must not outlive the pause.
+      if (swipeTracking || swipeDragging) {
+        resetSwipeState(activity, "pause");
+      } else {
+        resetSwipe(activity, true);
+      }
+    } else if (swipeTracking || swipeDragging) {
+      // 1.6.0: ANY pause (owner or not) ends tracking/dragging; the
+      // gesture's screen is no longer the resumed top.
+      resetSwipeState(activity, "pause-other-activity");
     }
   }
 
@@ -3465,7 +4120,7 @@ final class Animations {
   }
 
   /** Only place completing swipe-back state is torn down (window already gone). */
-  private static void onSwipeActivityDestroyed(Activity activity) {
+  private static boolean onSwipeActivityDestroyed(Activity activity) {
     boolean wasFinishing = swipeFinishing.remove(activity);
     translucentState.remove(activity);
     finishAllowed.remove(activity);
@@ -3476,6 +4131,14 @@ final class Animations {
       lastChatActivity = new WeakReference<>(null);
     }
     if (wasFinishing) markSwipeRelease("destroy-cleanup");
+    // 1.5.9: tracking/dragging owned by a destroyed chat (or stale
+    // tracking while any chat dies) can never complete; say so in
+    // diagnostics instead of leaving "tracking ..." behind.
+    if (!wasFinishing && (swipeTracking || swipeDragging)
+        && (swipeActivity.get() == activity || isSwipeEligible(activity))) {
+      lastSwipeBack = "reset (destroy)";
+      disarmSwipeWatchdog();
+    }
     if (swipeActivity.get() == activity || wasFinishing) {
       // Bypass resetSwipe's finishing guard by clearing the set first (above).
       swipeCompleting = false;
@@ -3497,7 +4160,13 @@ final class Animations {
         }
       }
       swipeActivity = new WeakReference<>(null);
+    } else if (swipeTracking && !swipeDragging && isSwipeEligible(activity)) {
+      // Stale tracking from an earlier chat; this destroy proves the
+      // gesture's screen is gone.
+      swipeTracking = false;
+      recycleSwipeVelocity();
     }
+    return wasFinishing;
   }
 
   // Drag frame meter: frames + worst gap across drag and release (diagnostics).
@@ -3801,10 +4470,7 @@ final class Animations {
       cover.setScaleType(ImageView.ScaleType.FIT_XY);
       cover.setBackgroundColor(Color.rgb(16, 16, 18));
       cover.setTag(RETURN_COVER_TAG);
-      cover.setClickable(false);
-      cover.setFocusable(false);
-      cover.setFocusableInTouchMode(false);
-      cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+      SakuraView.makeTouchThrough(cover);
       ViewGroup decorGroup = (ViewGroup) decor;
       // Identical bounds to the revealed snapshot in the chat window.
       decorGroup.addView(cover, snapshotParams(activity, decor));
@@ -3850,7 +4516,29 @@ final class Animations {
   private static void removeReturnCover(Activity activity, String reason) {
     try {
       View cover = returnCoverView;
-      if (cover == null) return;
+      if (cover == null) {
+        // 1.6.1: field lost but a tagged cover may still sit in the decor.
+        if (activity != null && activity.getWindow() != null) {
+          View decor = activity.getWindow().peekDecorView();
+          if (decor instanceof ViewGroup) {
+            ViewGroup decorGroup = (ViewGroup) decor;
+            for (int i = decorGroup.getChildCount() - 1; i >= 0; i--) {
+              View child = decorGroup.getChildAt(i);
+              if (RETURN_COVER_TAG.equals(child.getTag())) {
+                endLayer(child);
+                decorGroup.removeView(child);
+                if (child instanceof ImageView) {
+                  ((ImageView) child).setImageBitmap(null);
+                }
+                staleLayersRemoved++;
+                lastStaleLayerSweep = "cover-" + reason + " @"
+                    + activity.getClass().getSimpleName();
+              }
+            }
+          }
+        }
+        return;
+      }
       Activity owner = returnCoverActivity.get();
       if (activity != null && owner != null && owner != activity
           && !"replace".equals(reason)) return;

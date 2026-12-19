@@ -118,6 +118,64 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   private static volatile int transitionViewsStopped;
   private static volatile int transitionPeakInstances;
   private static volatile int overlayRegisteredTotal;
+  // 1.6.1: stale/duplicate overlays removed + orphan registry entries pruned.
+  private static volatile int staleOverlaysRemoved;
+  static int staleOverlaysRemoved() { return staleOverlaysRemoved; }
+  static void countStaleOverlayRemoved() { staleOverlaysRemoved++; }
+
+  /**
+   * 1.6.1 touch-through guarantee for every non-interactive Sakura layer:
+   * never clickable/focusable, never a touch target. Re-asserted on attach,
+   * loadshed stop and resume sweeps so no state change can resurrect a
+   * full-screen touch eater over LINE.
+   */
+  static void makeTouchThrough(android.view.View view) {
+    makeTouchThrough(view, true);
+  }
+
+  /**
+   * @param hideDescendants false for containers with interactive children
+   *     (category strip): the container itself stays out of accessibility,
+   *     its chips remain reachable.
+   */
+  static void makeTouchThrough(android.view.View view, boolean hideDescendants) {
+    if (view == null) return;
+    try {
+      view.setClickable(false);
+      view.setLongClickable(false);
+      view.setFocusable(false);
+      view.setFocusableInTouchMode(false);
+      view.setImportantForAccessibility(hideDescendants
+          ? android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+          : android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      // Returning false never consumes; dispatch then falls through to the
+      // LINE views underneath. (A touch listener does not set clickable.)
+      view.setOnTouchListener((v, event) -> false);
+    } catch (Throwable ignored) {
+    }
+  }
+
+  /**
+   * Drops registry entries whose view has no parent (orphans left by a
+   * removed/duplicated overlay). Attached or decor-parented instances stay
+   * registered so loadshed restore can still find them.
+   */
+  static int pruneOrphans() {
+    int pruned = 0;
+    for (SakuraView view : INSTANCES) {
+      try {
+        if (view.getParent() == null && !view.isAttachedToWindow()) {
+          if (INSTANCES.remove(view)) {
+            view.stop();
+            pruned++;
+          }
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+    if (pruned > 0) staleOverlaysRemoved += pruned;
+    return pruned;
+  }
   static int transitionStopCalls() { return transitionStopCalls; }
   static int transitionResumeCalls() { return transitionResumeCalls; }
   static int transitionDrawsSuppressed() { return transitionDrawsSuppressed; }
@@ -159,8 +217,13 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     else if (changed) transitionResumeCalls++;
     if (paused) transitionPeakInstances =
         Math.max(transitionPeakInstances, INSTANCES.size());
+    pruneOrphans();
     for (SakuraView view : INSTANCES) {
       try {
+        // 1.6.1: a loadshed-stopped overlay stays attached (GONE) during
+        // the transition; it must be touch-through in every state so a
+        // stuck loadshed can never read as a frozen screen.
+        makeTouchThrough(view);
         if (paused) {
           // 1.5.3: truly stop redraw, not just the frame callback. GONE +
           // no layer removes the full-screen star layer from compositing
@@ -189,8 +252,10 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     overlayHidden = hidden;
     if (hidden) overlayHideCalls++;
     int count = 0;
+    pruneOrphans();
     for (SakuraView view : INSTANCES) {
       try {
+        makeTouchThrough(view);
         if (hidden) {
           view.stop();
           view.setVisibility(GONE);
@@ -216,6 +281,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     super(context);
     if (INSTANCES.add(this)) overlayRegisteredTotal++;
     density = context.getResources().getDisplayMetrics().density;
+    // 1.6.1: touch-through from birth, not only at the attach call site.
+    makeTouchThrough(this);
     setWillNotDraw(false);
     setLayerType(LAYER_TYPE_HARDWARE, null);
     paint.setStyle(Paint.Style.FILL);
@@ -269,8 +336,21 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     Choreographer.getInstance().removeFrameCallback(this);
   }
 
+  // 1.6.1: the falling overlay is purely visual. Even if some path flips
+  // clickable/focusable back on, touches always fall through to LINE.
+  @Override
+  public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+    return false;
+  }
+
+  @Override
+  public boolean onTouchEvent(android.view.MotionEvent event) {
+    return false;
+  }
+
   @Override
   protected void onAttachedToWindow() {
+    makeTouchThrough(this);
     super.onAttachedToWindow();
     if (INSTANCES.add(this)) overlayRegisteredTotal++;
     if (overlayHidden || transitionPaused) {

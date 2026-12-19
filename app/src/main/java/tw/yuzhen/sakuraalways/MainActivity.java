@@ -3767,9 +3767,9 @@ public final class MainActivity extends Activity {
     gestureCard.addView(text("手勢與細節", 13, theme.section, false));
     swipeBackSwitch = new Switch(this);
     gestureCard.addView(switchRow(swipeBackSwitch, "右滑返回",
-        "像 Telegram 一樣：在聊天室從左邊緣往右拖，畫面跟著手指移動，"
-            + "拖過約三分之一或快速甩動放開就返回列表，拖不夠會彈回。"
-            + "只認左邊緣的水平手勢，不影響上下捲動與訊息操作。",
+        "像 Telegram 一樣：在聊天室與所有子頁面（設定、個人檔案、貼圖等）"
+            + "往右拖，畫面跟著手指移動，拖過約三分之一或快速甩動放開就返回上一頁，"
+            + "拖不夠會彈回。主頁五個分頁不生效；只認水平手勢，不影響上下捲動。",
         swipeBack,
         checked -> { swipeBack = checked; if (!refreshingAnimUi) applySettings(true); }));
     gestureCard.addView(divider(0));

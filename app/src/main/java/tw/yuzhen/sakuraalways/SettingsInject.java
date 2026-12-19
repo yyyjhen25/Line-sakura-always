@@ -246,10 +246,18 @@ final class SettingsInject {
 
   static void onActivityPause(Activity activity) {
     try {
-      if (settingsActivityRef.get() == activity) removeFallback(activity);
+      // 1.6.1: remove the fallback row from THIS activity's decor on any
+      // pause, even if settingsActivityRef was overwritten since — a stale
+      // interactive row must never linger over another screen.
+      removeFallback(activity);
     } catch (Throwable ignored) {
     }
   }
+
+  // 1.6.1: fallback row + its scroll listener, so removal can unregister
+  // the listener instead of leaking it on the decor's ViewTreeObserver.
+  private static WeakReference<View> fallbackRowRef = new WeakReference<>(null);
+  private static android.view.ViewTreeObserver.OnScrollChangedListener fallbackScrollListener;
 
   private static void resolveIds(Context context) {
     if (idSettingList != 0 || context == null) return;
@@ -1164,6 +1172,13 @@ final class SettingsInject {
       row.addView(chevron, new LinearLayout.LayoutParams(
           ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+      // 1.6.1: only the row itself is interactive (tap opens Sakura);
+      // its children never take touches/focus separately.
+      SakuraView.makeTouchThrough(icon);
+      SakuraView.makeTouchThrough(title);
+      SakuraView.makeTouchThrough(chevron);
+      row.setFocusable(false);
+      row.setFocusableInTouchMode(false);
       row.setContentDescription(ROW_TITLE);
       row.setOnClickListener(v -> openSakura(v.getContext()));
 
@@ -1176,9 +1191,11 @@ final class SettingsInject {
       row.bringToFront();
       status("settings-fallback", "overlay shown");
       positionFallback(activity, row);
-      decor.getViewTreeObserver().addOnScrollChangedListener(() -> {
+      fallbackRowRef = new WeakReference<>(row);
+      fallbackScrollListener = () -> {
         if (row.getParent() != null) positionFallback(activity, row);
-      });
+      };
+      decor.getViewTreeObserver().addOnScrollChangedListener(fallbackScrollListener);
     } catch (Throwable t) {
       Log.w(TAG, "showFallback failed", t);
       status("settings-fallback", "overlay error: " + t.getClass().getSimpleName());
@@ -1249,10 +1266,25 @@ final class SettingsInject {
 
   private static void removeFallback(Activity activity) {
     try {
-      View decor = activity.getWindow().getDecorView();
+      View decor = activity.getWindow() != null
+          ? activity.getWindow().peekDecorView() : null;
       if (decor instanceof ViewGroup) {
-        View overlay = decor.findViewWithTag(OVERLAY_TAG);
-        if (overlay != null) ((ViewGroup) decor).removeView(overlay);
+        // 1.6.1: remove every tagged fallback row, not just the first.
+        ViewGroup root = (ViewGroup) decor;
+        for (int i = root.getChildCount() - 1; i >= 0; i--) {
+          View child = root.getChildAt(i);
+          if (OVERLAY_TAG.equals(child.getTag())) root.removeView(child);
+        }
+        if (fallbackScrollListener != null
+            && decor.getViewTreeObserver().isAlive()) {
+          decor.getViewTreeObserver()
+              .removeOnScrollChangedListener(fallbackScrollListener);
+        }
+      }
+      if (fallbackRowRef.get() != null
+          && fallbackRowRef.get().getParent() == null) {
+        fallbackRowRef = new WeakReference<>(null);
+        fallbackScrollListener = null;
       }
     } catch (Throwable ignored) {
     }

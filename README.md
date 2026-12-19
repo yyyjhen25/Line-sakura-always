@@ -2,7 +2,7 @@
 
 讓 Android 版 LINE 整年飄櫻花的獨立 Xposed 模組，1.0 起不只是櫻花：
 自訂聊天室分類、iOS 風格動畫與右滑返回、Material You 取色，
-都裝在一個約 259KB 的小模組裡（1.5.8）。
+都裝在一個約 263KB 的小模組裡（1.6.3）。
 
 <img src="docs/screenshot.jpg" alt="LINE 聊天室飄櫻花實機效果" width="320">
 
@@ -319,3 +319,127 @@ RAM／儲存條、LINE heap／卡頓、趨勢線與 Top App 圖表，周邊改�
   記 `wait=0ms ... mode=system-window`；`anim-enter-wait` 記
   `waitMs=0 reason=system-window`；`anim-transition-mode` 會顯示
   實際解析到的 slide 資源名。
+
+## 1.5.9 右滑返回狀態 watchdog
+
+- **證據**：實機錄影聊天列表上下滑完全沒反應，LINE 在前景活著；
+  診斷 `anim-swipe-back-last: tracking mid-screen on
+  ChatHistoryActivity` 卡住不動，轉場與右滑幀況本身正常。
+  右滑手勢的 tracking 狀態在 UP/CANCEL 沒送達 hook 時（系統手勢、
+  其他路徑 finish、舊 decor 分派）會永久殘留，干擾列表觸控。
+- **改法**：tracking 閒置 1.5 秒、dragging 閒置 4 秒無 MOVE/UP
+  由 watchdog 自動重置；回到聊天列表／非聊天室畫面 resume、
+  pause/stop、destroy、finish、非聊天室觸控、舊 decor 觸控、
+  UP 落在其他 Activity，都會清掉殘留狀態。非聊天室畫面的觸控
+  永遠不被右滑機制吞掉（completing 狀態亦然）；UP/CANCEL/
+  POINTER_UP 必清 tracking。右滑手感、系統視窗轉場進場、
+  其他功能全部維持。
+- **診斷**：watchdog 或生命週期重置觸發時，
+  `anim-swipe-back-last` 顯示 `reset (原因)`，例如
+  `reset (watchdog-tracking-timeout)`、`reset (main-resume)`。
+
+## 1.6.0 右滑 tracking 硬性失效
+
+- **證據**：1.5.9 實機畫面又卡住，診斷仍是
+  `anim-swipe-back-last: tracking mid-screen on ChatHistoryActivity`，
+  歷史含聊天室 exit、ChatHistoryPreview 進出。1.5.9 的閒置 watchdog
+  被使用者滑動卡住的列表不斷刷新，永遠不觸發；且
+  ChatHistoryPreview 等 `.chathistory.` 子畫面被誤判為聊天室，
+  tracking 能在子畫面續命。
+- **改法**：聊天室身分收緊為只有真正的 `ChatHistoryActivity`；
+  tracking 絕對時限 700ms（自 DOWN 起算，MOVE／觸控永不刷新），
+  未轉成拖曳即取消並放行觸控；任何 Activity 轉場（startActivity／
+  finish／pause／其他畫面 resume，含選單／預覽／另一個聊天室）
+  立刻清掉 tracking；觸控落在 owner 以外畫面只清狀態、永不刷新
+  計時；dragging 綁定 owner 且 owner 必須是 resumed top。
+  合法聊天室內右滑手感不變。
+- **診斷**：`anim-swipe-back-last` 重置時顯示
+  `reset (原因) owner=… trackAgeMs=… dragging=…`。
+
+## 1.6.1 透明層觸控穿透＋主執行緒卡死證據
+
+- **證據**：1.6.0 實機畫面又卡住，但診斷
+  `anim-swipe-back-last: completed`（tracking 已正常結束）、
+  preview exit 正常、snapshot ageMs=197990、
+  loadshed `registered=68 viewsStopped=60 instances=1 attached=0`、
+  settings-inject pending。剩下兩個嫌疑：透明的 Sakura 層
+  （snapshot／backdrop／shadow／return cover／飄落 overlay／
+  分類 strip 容器）殘留吃觸控，或主執行緒真的凍結。
+- **觸控穿透**：所有非互動 Sakura 層一律 touch-through——
+  飄落 overlay（`SakuraView` 建構即設定，`dispatchTouchEvent`／
+  `onTouchEvent` 永遠回 false）、右滑 snapshot／backdrop／
+  edge shadow（shadow 新增 tag）、return cover、舊 dim；
+  分類 strip 全螢幕容器與 chip 列本身不吃觸控（只有 chip 與
+  strip 捲動區互動）；設定 fallback 列只有列本身可點，
+  子 view 不取觸控。全部 `clickable=false`、`focusable=false`、
+  touch listener 回 false，attach／loadshed stop／resume 時
+  重複斷言。
+- **殘留層清掃**：新增 stale-layer sweep，依 tag 掃 decor
+  直接子 view，移除重複／孤兒的 snapshot／backdrop／shadow／
+  cover（靜態欄位已清空也找得到）；在 resume／pause／stop／
+  destroy／finish／Activity 轉場／拖曳開始／cleanup／enter 時
+  執行，不再只靠某個 animator end-action。completing／
+  finishing 右滑的原子畫面維持到 destroy，不提前拆。
+  飄落 overlay 去重（同 decor 只留一個）、detach 全移除、
+  孤兒 registry 修剪；loadshed 有 3 秒上限強制恢復，
+  cleanup 同步清 `transitionRunning`，GONE 的 overlay
+  不會無限期殘留。右滑手感、系統視窗轉場、其他功能不變。
+- **主執行緒 watchdog**：背景執行緒＋主執行緒 500ms heartbeat，
+  卡住超過 2 秒時擷取主執行緒 stack（只有 class/method＋行號，
+  無參數、無內容），含時間、Activity 簡名、卡住毫秒數；
+  同一 episode 只擷取一次、持續卡住每 10 秒才更新，
+  程序被凍結／doze 時不誤報。永遠開啟（不受效能診斷開關影響），
+  不阻塞主執行緒。
+- **診斷**：hook 狀態新增
+  `anim-stale-layers: removed=… lastSweep=… staleOverlays=…
+  loadshedForceResumes=…` 與
+  `anim-main-stall: count=… last=… act=… stallMs=… stack: …`
+  （效能診斷報告也有 `anim-main-stall`）。畫面再卡住時，
+  先等 3 秒再複製診斷：有 `anim-main-stall` 就是主執行緒
+  真的卡在 stack 顯示的位置；沒有 stall 但
+  `anim-stale-layers removed` 增加，就是殘留層被掃掉。
+
+## 1.6.2 長按預覽完全排除
+
+- **證據**：使用者確認重現路徑——列表長按聊天室跳出訊息預覽
+  （ChatHistoryPreviewActivity），預覽後畫面卡死動彈不得，1.6.1
+  依然如此；效能診斷 `anim-main-stall: none`、幀正常、heap
+  147/512MB、PSS 555MB——主執行緒沒凍結，是觸控被擋。
+- **根源**：預覽仍被兩處 `.chathistory.` contains 判斷誤判成
+  聊天室：`isChatDestination` 把預覽送進聊天室系統視窗轉場／
+  suppress 路徑，`SakuraModule.isChatActivity` 把預覽當聊天室掛
+  飄落 overlay 並覆寫 currentChatActivity；轉場 decor 路徑
+  （prepareEnter／startPop 延遲 finish）也沒有排除預覽。
+- **改法**：預覽與聊天子畫面（名稱含 Preview／ChatMenu，或
+  `.chathistory.` 下非真聊天室／非 Launch 的 Activity）完全
+  hands-off——不 arm／不吃觸控、不做轉場 decor、不 suppress
+  LINE 自己的轉場、不 loadshed、不加任何 Sakura 層、不掛 overlay
+  與分類 strip、不覆寫 current chat/main 追蹤、不成為
+  lastResumed。預覽 finish 立即放行（不延遲），預覽進出／
+  pause 與回到列表的第一次 resume 都強制重置全部觸控／右滑
+  狀態（含 completing／finishing）、結束 loadshed、清掃列表
+  decor 殘留層並還原 transform。列表本身的觸控永遠不被
+  Sakura 吃掉，列表長按不 arm 任何手勢。
+- **診斷**：hook 狀態新增
+  `anim-preview: last=… enters=… exits=… resets=… exitPending=…`。
+
+## 1.6.3 右滑返回延伸到所有子頁面
+
+- **範圍**：右滑返回從聊天室延伸到所有子頁面（設定子頁、個人
+  檔案、貼圖頁等），主頁五個分頁不生效（使用者選定）。聊天室
+  手感、系統視窗進出轉場、1.6.2 預覽 hands-off 完全不變。
+- **排除**：MainActivity、長按預覽／聊天選單子畫面（1.6.2）、
+  trampoline／launch、splash、通話（VoIP）、相機／QR 掃描、
+  照片／影片檢視與播放（水平翻頁）、地圖、繪圖／圖片編輯、
+  dialog／popup 式小視窗、登入／驗證流程、WebView／瀏覽器頁。
+- **防誤觸**：子頁面中段起拖門檻比聊天室更嚴（36dp、水平
+  主導比 2.0），垂直捲動與長按不受影響；tracking 700ms 絕對
+  上限、owner 綁定、watchdog、轉場重置全部沿用並一般化到
+  子頁面 owner。子頁面必須在 resume stack 下方有活著的上一頁
+  才生效，深連結的根頁面不會被滑出 LINE。
+- **揭示**：子頁面 resume 時同聊天室做 translucent 轉換，拖曳
+  露出真實上一頁；轉換未完成／失敗時，聊天列表 snapshot 只在
+  下方是 Main 時使用，子頁疊子頁降級為深色 backdrop，不露錯頁。
+- **診斷**：`anim-swipe-back-last` 顯示 chat／subpage 與 owner
+  class；新增 `anim-swipe-back-counts: chat=… subpage=… stack=…`。
+- **開關**：沿用既有「右滑返回」開關控制全部範圍，無新微調選項。

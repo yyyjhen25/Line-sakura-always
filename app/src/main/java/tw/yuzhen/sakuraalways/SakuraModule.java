@@ -150,7 +150,13 @@ public final class SakuraModule extends XposedModule {
                   PerfGuard.onResume(activity);
                   SettingsInject.onActivityResume(activity);
                   NativeFolders.reportStatus(activity);
-                  if (isChatActivity(activity)) {
+                  if (isExcludedPreview(activity)) {
+                    // 1.6.2: long-press preview / chat sub-screens are
+                    // hands-off: no falling overlay, no category strip,
+                    // do not overwrite current chat/main tracking.
+                    detachOverlay(activity);
+                    ChatFolders.detach(activity);
+                  } else if (isChatActivity(activity)) {
                     currentChatActivity = new WeakReference<>(activity);
                     EffectSettings settings = loadSettings(activity);
                     currentSettings = settings;
@@ -189,7 +195,10 @@ public final class SakuraModule extends XposedModule {
                   PerfDiag.onPause(activity);
                   PerfGuard.onPause(activity);
                   SettingsInject.onActivityPause(activity);
-                  if (isChatActivity(activity)) {
+                  if (isExcludedPreview(activity)) {
+                    detachOverlay(activity);
+                    ChatFolders.detach(activity);
+                  } else if (isChatActivity(activity)) {
                     detachOverlay(activity);
                     if (currentChatActivity.get() == target) {
                       currentChatActivity = new WeakReference<>(null);
@@ -260,9 +269,20 @@ public final class SakuraModule extends XposedModule {
 
   private static boolean isChatActivity(Activity activity) {
     String name = activity.getClass().getName();
+    // 1.6.2: ONLY the real chat. The old contains(".chathistory.")
+    // routed ChatHistoryPreviewActivity through the chat overlay and
+    // overwrote currentChatActivity on every long-press preview.
     return CHAT_ACTIVITY.equals(name)
-        || name.endsWith(".ChatHistoryActivity")
-        || name.contains(".chathistory.");
+        || name.endsWith(".ChatHistoryActivity");
+  }
+
+  private static boolean isExcludedPreview(Activity activity) {
+    String name = activity.getClass().getName();
+    String simple = activity.getClass().getSimpleName();
+    if (simple.contains("Preview") || simple.contains("ChatMenu")) return true;
+    return name.contains(".chathistory.")
+        && !name.endsWith(".ChatHistoryActivity")
+        && !name.endsWith(".ChatHistoryActivityLaunchActivity");
   }
 
   /**
@@ -345,12 +365,29 @@ public final class SakuraModule extends XposedModule {
       View decor = activity.getWindow().getDecorView();
       if (!(decor instanceof ViewGroup)) return;
       ViewGroup root = (ViewGroup) decor;
-      View existing = root.findViewWithTag(OVERLAY_TAG);
+      // 1.6.1: dedupe — a second tagged overlay in the same decor (attach
+      // race / missed detach) is a stale full-screen layer; keep only the
+      // first, remove the rest, and re-assert touch-through on the keeper.
+      View existing = null;
+      for (int i = root.getChildCount() - 1; i >= 0; i--) {
+        View child = root.getChildAt(i);
+        if (!OVERLAY_TAG.equals(child.getTag())) continue;
+        if (existing == null) {
+          existing = child;
+        } else {
+          if (child instanceof SakuraView) ((SakuraView) child).stop();
+          root.removeView(child);
+          SakuraView.countStaleOverlayRemoved();
+        }
+      }
 
       if (settings.isOff()) {
         if (existing instanceof SakuraView) {
           ((SakuraView) existing).stop();
           root.removeView(existing);
+        } else if (existing != null) {
+          root.removeView(existing);
+          SakuraView.countStaleOverlayRemoved();
         }
         currentOverlay = new WeakReference<>(null);
         PerfDiag.setOverlayActive(false);
@@ -359,6 +396,7 @@ public final class SakuraModule extends XposedModule {
 
       if (existing instanceof SakuraView) {
         SakuraView overlay = (SakuraView) existing;
+        SakuraView.makeTouchThrough(overlay);
         overlay.setSettings(settings);
         overlay.bringToFront();
         overlay.start();
@@ -367,12 +405,14 @@ public final class SakuraModule extends XposedModule {
         return;
       }
 
+      if (existing != null) {
+        // Tagged but not a SakuraView: stale layer from another shape.
+        root.removeView(existing);
+        SakuraView.countStaleOverlayRemoved();
+      }
       SakuraView overlay = new SakuraView(activity);
       overlay.setTag(OVERLAY_TAG);
-      overlay.setClickable(false);
-      overlay.setFocusable(false);
-      overlay.setFocusableInTouchMode(false);
-      overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+      SakuraView.makeTouchThrough(overlay);
       overlay.setSettings(settings);
       root.addView(
           overlay,
@@ -393,13 +433,19 @@ public final class SakuraModule extends XposedModule {
       View decor = activity.getWindow().getDecorView();
       if (!(decor instanceof ViewGroup)) return;
       ViewGroup root = (ViewGroup) decor;
-      View existing = root.findViewWithTag(OVERLAY_TAG);
-      if (existing instanceof SakuraView) {
-        ((SakuraView) existing).stop();
-        root.removeView(existing);
-        if (currentOverlay.get() == existing) currentOverlay = new WeakReference<>(null);
-        PerfDiag.setOverlayActive(false);
+      // 1.6.1: remove EVERY tagged overlay, not just the first found —
+      // duplicates must not survive pause into the next screen.
+      boolean removedAny = false;
+      for (int i = root.getChildCount() - 1; i >= 0; i--) {
+        View child = root.getChildAt(i);
+        if (!OVERLAY_TAG.equals(child.getTag())) continue;
+        if (child instanceof SakuraView) ((SakuraView) child).stop();
+        root.removeView(child);
+        if (currentOverlay.get() == child) currentOverlay = new WeakReference<>(null);
+        removedAny = true;
       }
+      if (removedAny) PerfDiag.setOverlayActive(false);
+      SakuraView.pruneOrphans();
     } catch (Throwable t) {
       Log.e(TAG, "Failed to detach overlay", t);
     }

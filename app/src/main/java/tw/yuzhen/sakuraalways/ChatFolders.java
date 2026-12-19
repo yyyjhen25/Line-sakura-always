@@ -21,6 +21,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -233,6 +234,39 @@ final class ChatFolders {
         + " showUnread=" + showUnreadFolder + "\n";
   }
 
+  /**
+   * 1.6.1: the category-strip container spans the whole decor (MATCH_PARENT)
+   * so the strip can be positioned anywhere, but it is NOT interactive
+   * itself — only the chips inside are. onTouchEvent always returns false
+   * so any touch the chips/scroll strip do not consume falls through to
+   * LINE underneath; dispatch still reaches the children first. A stale
+   * container can therefore never eat touches over the whole screen.
+   */
+  private static final class TouchThroughFrameLayout extends FrameLayout {
+    TouchThroughFrameLayout(Activity activity) {
+      super(activity);
+      SakuraView.makeTouchThrough(this, false);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+      return false;
+    }
+  }
+
+  /** Chip row: chips are interactive, the row between them is not. */
+  private static final class TouchThroughLinearLayout extends LinearLayout {
+    TouchThroughLinearLayout(Activity activity) {
+      super(activity);
+      SakuraView.makeTouchThrough(this, false);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+      return false;
+    }
+  }
+
   // ---- lifecycle ---------------------------------------------------------
 
   static synchronized void attach(Activity activity, EffectSettings settings) {
@@ -266,11 +300,12 @@ final class ChatFolders {
       if (existing instanceof FrameLayout) {
         container = (FrameLayout) existing;
         container.removeAllViews();
+        // 1.6.1: re-assert touch-through on the reused container.
+        SakuraView.makeTouchThrough(container, false);
       } else {
-        container = new FrameLayout(activity);
+        if (existing != null) root.removeView(existing);
+        container = new TouchThroughFrameLayout(activity);
         container.setTag(CONTAINER_TAG);
-        container.setClickable(false);
-        container.setFocusable(false);
         root.addView(
             container,
             new ViewGroup.LayoutParams(
@@ -280,7 +315,14 @@ final class ChatFolders {
       stripScroll = new HorizontalScrollView(activity);
       stripScroll.setHorizontalScrollBarEnabled(false);
       stripScroll.setVisibility(View.GONE);
-      strip = new LinearLayout(activity);
+      // 1.6.1: the scroll strip is interactive only inside its own strip
+      // bounds (chip scrolling); it is never focusable, and hideStrip()
+      // GONEs it. No touch listener here — scrolling must keep working.
+      stripScroll.setClickable(false);
+      stripScroll.setLongClickable(false);
+      stripScroll.setFocusable(false);
+      stripScroll.setFocusableInTouchMode(false);
+      strip = new TouchThroughLinearLayout(activity);
       strip.setOrientation(LinearLayout.HORIZONTAL);
       strip.setGravity(Gravity.CENTER_VERTICAL);
       stripScroll.addView(
@@ -451,6 +493,17 @@ final class ChatFolders {
       forceProbeOnNextScan = false;
       if (container != null && container.getParent() instanceof ViewGroup) {
         ((ViewGroup) container.getParent()).removeView(container);
+      }
+      // 1.6.1: sweep any duplicate tagged container left in this decor.
+      if (activity != null && activity.getWindow() != null) {
+        View decor = activity.getWindow().peekDecorView();
+        if (decor instanceof ViewGroup) {
+          ViewGroup root = (ViewGroup) decor;
+          for (int i = root.getChildCount() - 1; i >= 0; i--) {
+            View child = root.getChildAt(i);
+            if (CONTAINER_TAG.equals(child.getTag())) root.removeView(child);
+          }
+        }
       }
     } catch (Throwable t) {
       Log.w(TAG, "ChatFolders detach failed", t);
