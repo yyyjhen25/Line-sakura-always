@@ -51,8 +51,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Animation settings inside LINE (0.6.0): global animation speed, iOS-like screen transitions,
  * and best-effort message / sticker / folder-switch / bottom-nav animation.
  *
- * <p>Defaults reproduce stock LINE exactly; nothing here changes behavior until the user opts
- * in on the settings app's 「動畫」 page (or taps a preset). Every hook is independently
+ * <p>1.6.9: iOS slide is the only screen transition (other styles removed);
+ * behavior matches the previous ios_push selection everywhere. Every hook is independently
  * installed inside try/catch, reads the current {@link EffectSettings} snapshot, and falls
  * back to the original call on any failure — animation settings must never crash LINE, and
  * must never disturb falling effects or native folders.
@@ -73,10 +73,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * reliably help: cold-load bursts continue during the decor-transform slide,
  * and translating the full-screen Compose decor redraws it. With a system
  * window transition SurfaceFlinger moves the window surface instead, so the
- * load burst no longer competes with a per-frame decor redraw. Only the
- * user-selected ios_push style takes this path for chat rooms; every other
- * style (incl. bottom, and non-chat screens) keeps the decor transform, and
- * swipe-back keeps its own gesture. No off-screen hold / stable wait here.
+ * load burst no longer competes with a per-frame decor redraw. Chat rooms
+ * take this path; non-chat screens keep the decor slide, and swipe-back
+ * keeps its own gesture (incl. 1.6.7 scrim). No off-screen hold / stable wait here.
  *
  * <p>0.6.4: swipe-back was ineffective as a 28dp left-edge gesture — that strip overlaps
  * Android's system gesture-navigation back zone, so the system often consumed the swipe
@@ -148,13 +147,17 @@ final class Animations {
   // 1.6.1: swipe edge shadow gets its own tag so the stale-layer sweep can
   // find it even when the static field was already nulled.
   private static final String SHADOW_TAG = "tw.yuzhen.sakuraalways.swipe_shadow";
+  // 1.6.7: scrim over the revealed previous page (iOS dim), own tag so
+  // the stale-layer sweep can always find it.
+  private static final String SCRIM_TAG = "tw.yuzhen.sakuraalways.swipe_scrim";
+  // Max scrim alpha at drag start; fades to 0 as the page completes.
+  private static final float SWIPE_SCRIM_MAX_ALPHA = 0.32f;
   // 1.6.1 stale-layer sweep diagnostics (anim-stale-layers).
   private static volatile int staleLayersRemoved;
   private static volatile String lastStaleLayerSweep = "none";
   private static volatile int loadshedForceResumes;
   private static int transitionLoadshedGeneration;
   private static final long PUSH_BASE_MS = 300;
-  private static final long ZOOM_BASE_MS = 280;
   // Cached interpolators: allocating a PathInterpolator per animation (and per dim /
   // parallax / folder slide) is pure GC churn on the transition hot path.
   private static final PathInterpolator IOS_CURVE = new PathInterpolator(0.32f, 0.72f, 0f, 1f);
@@ -190,7 +193,6 @@ final class Animations {
   private static final float MOTION_BOUNCY_DAMPING = Motion.BOUNCY_DAMPING;
   // Velocity-projection horizon for the complete/snap decision (seconds).
   private static final float SWIPE_PROJECTION_SECONDS = 0.25f;
-  private static final android.view.animation.Interpolator ZOOM_SPRING = Motion.snappy();
   private static final android.view.animation.Interpolator MESSAGE_SPRING = Motion.bouncy();
   private static final android.view.animation.Interpolator NAV_SPRING = Motion.press();
   private static final long POP_TIMEOUT_MS = 900;
@@ -248,7 +250,6 @@ final class Animations {
   private static volatile boolean systemAnimsResolved;
   private static volatile String transitionMode = "unresolved";
   private static int animPushEnter, animPushExit, animPopEnter, animPopExit;
-  private static int animZoomEnter, animZoomExit;
   private static String systemAnimNames = "";
   /** True while WE call overridePendingTransition, so our hook lets it through. */
   private static final ThreadLocal<Boolean> internalOverride = new ThreadLocal<>();
@@ -259,25 +260,16 @@ final class Animations {
   // for decor styles as before).
   private static volatile long systemChatEnterAt;
   private static volatile long systemChatExitAt;
-  // 1.5.2 click-zoom: last tap origin (window fractions) + per-activity
-  // origin so pop shrinks back to the exact row that was tapped.
+  // Tap bookkeeping for the Compose scroll-velocity observer.
   private static float tapDownX, tapDownY;
   private static long tapDownTime;
-  private static float tapOriginX = 0.5f, tapOriginY = 0.5f;
-  private static long tapOriginAt;
-  private static final Map<Activity, float[]> clickZoomOrigins = new WeakHashMap<>();
-  // 1.5.3: effective style per entering activity. Chat rooms opened from
-  // the chat list always use click-zoom (user request), whatever the
-  // global style is; the map lets pop shrink back to the tapped row.
-  private static final Map<Activity, String> activityTransitionStyle =
-      new WeakHashMap<>();
   private static WeakReference<View> mainDecor = new WeakReference<>(null);
   private static long lastObserveEventKey = -1;
   // Set when a swipe-back completes; MainActivity resume inside this
   // window must reset transforms instantly, never animate-restore them
   // (that restore animation was the visible list flash on return).
   private static volatile long swipeReturnPendingAt;
-  // Frame-guard degrade for click-zoom/list effects (1 = full effect).
+  // Frame-guard degrade for list effects (1 = full effect).
   private static volatile float effectDegrade = 1f;
   private static final Map<View, Integer> savedLayerType = new WeakHashMap<>();
 
@@ -287,11 +279,20 @@ final class Animations {
     return swipeDragging;
   }
 
+  static boolean isTransitionRunning() {
+    return transitionRunning;
+  }
+
+  static EffectSettings currentSettings() {
+    return settings;
+  }
+
   static void updateSettings(EffectSettings newSettings) {
     if (newSettings != null) {
       boolean wasSwipeBack = settings.swipeBack;
       settings = newSettings;
       Motion.configure(newSettings);
+      ElasticGlass.onSettingsChanged(newSettings);
       durationHookPassthrough =
           newSettings.animSpeedPercent == 100 && newSettings.stickerSpeedPercent == 100;
       if (wasSwipeBack && !newSettings.swipeBack) {
@@ -348,8 +349,6 @@ final class Animations {
         .append(" overscroll=").append(s.scrollOverscrollPercent)
         .append(" frameGuard=").append(s.scrollFrameGuard)
         .append(" degrade=").append(Math.round(effectDegrade * 100))
-        .append(" clickZoom=").append(s.clickZoomStartPercent)
-        .append("/").append(s.clickZoomDimPercent)
         .append("\n  anim-transition-mode: ").append(transitionMode)
         .append(systemAnimNames.isEmpty() ? "" : " (" + systemAnimNames + ")")
         .append("\n  anim-swipe-back-last: ").append(lastSwipeBack)
@@ -394,6 +393,7 @@ final class Animations {
         .append(" exits=").append(previewExitCount)
         .append(" resets=").append(previewResetCount)
         .append(" exitPending=").append(previewExitPending)
+        .append("\n  ").append(ElasticGlass.diagnosticLine(s))
         .append("\n  anim-snapshot-capture: last=").append(snapshotLastCapture)
         .append(" durationMs=").append(snapshotLastDurationMs)
         .append(" captures=").append(snapshotCaptureCount)
@@ -504,58 +504,12 @@ final class Animations {
     return Math.max(80, Math.min(800, scaled));
   }
 
-  /** Any user-picked transition replacing LINE's (1.5.0 list). */
-  private static boolean customTransition() {
-    String style = settings.transitionStyle;
-    return !EffectSettings.TRANSITION_DEFAULT.equals(style)
-        && !EffectSettings.TRANSITION_NONE.equals(style);
-  }
-
-  private static String style() {
-    return settings.transitionStyle;
-  }
-
-  private static String styleFor(Activity activity) {
-    if (activity != null) {
-      synchronized (activityTransitionStyle) {
-        String effective = activityTransitionStyle.get(activity);
-        if (effective != null) return effective;
-      }
-    }
-    return settings.transitionStyle;
-  }
-
-  /** Chat list -> chat room always click-zooms from the tapped row. */
-  private static boolean chatListClickZoom(Activity activity, Activity previous) {
-    // Fixed click-zoom stays removed (1.5.0 base).
-    return false;
-  }
-
   /**
-   * 1.5.2: style actually used for chat-room enter/pop. Only pure-translation
-   * styles run on the chat decor: scale/alpha/rotation on the Compose chat
-   * content was the black-flash / small-card / avatar-vanish root cause.
-   * Default and every scale/rotation style degrade to iOS push in chat
-   * (full style still applies to other screens); none stays none.
-   */
-  private static String chatEffectiveStyle() {
-    if (noTransitionActive()) return EffectSettings.TRANSITION_NONE;
-    String style = settings.transitionStyle;
-    if (EffectSettings.TRANSITION_BOTTOM.equals(style)) {
-      return EffectSettings.TRANSITION_BOTTOM;
-    }
-    return EffectSettings.TRANSITION_IOS_PUSH;
-  }
-
-  /**
-   * 1.5.8: true when chat enter/exit should run as a system window
-   * transition: only when the user actually selected ios_push (other
-   * styles keep their decor path unchanged, incl. bottom and the
-   * chat-degrades-to-ios-push fallback for scale/rotation styles).
+   * 1.6.9: chat enter/exit runs as a system window transition (the only
+   * transition is iOS slide); global speed 0% still means instant.
    */
   private static boolean iosPushSystemChat() {
-    return EffectSettings.TRANSITION_IOS_PUSH.equals(settings.transitionStyle)
-        && settings.animSpeedPercent > 0;
+    return settings.animSpeedPercent > 0;
   }
 
   private static View decorView(Activity activity) {
@@ -576,13 +530,8 @@ final class Animations {
     decor.setScaleY(1f);
     decor.setAlpha(1f);
     decor.setRotationY(0f);
-    if (EffectSettings.TRANSITION_BOTTOM.equals(styleFor(activity))) {
-      decor.setTranslationX(0f);
-      decor.setTranslationY(screenHeight(activity));
-    } else {
-      decor.setTranslationX(screenWidth(activity));
-      decor.setTranslationY(0f);
-    }
+    decor.setTranslationX(screenWidth(activity));
+    decor.setTranslationY(0f);
   }
 
   private static void resetDecorTransform(Activity activity) {
@@ -601,8 +550,7 @@ final class Animations {
   }
 
   private static boolean noTransition() {
-    return EffectSettings.TRANSITION_NONE.equals(settings.transitionStyle)
-        || settings.animSpeedPercent <= 0;
+    return settings.animSpeedPercent <= 0;
   }
 
   // ---- iOS-like transitions ---------------------------------------------------
@@ -644,10 +592,6 @@ final class Animations {
             // re-assert the open pair on the destination (the caller-side
             // call in onActivityStarted is the primary one).
             previousActivity = new WeakReference<>(lastResumed.get());
-            synchronized (activityTransitionStyle) {
-              activityTransitionStyle.put(
-                  activity, EffectSettings.TRANSITION_IOS_PUSH);
-            }
             resetDecorTransform(activity);
             resetContentTransform(activity);
             SakuraView.registerFound(decorView(activity));
@@ -662,7 +606,7 @@ final class Animations {
             pauseParticlesBriefly(
                 "enter", activity.getClass().getSimpleName(), "system-window");
           } else if (shouldAnimateEnter(activity)) {
-            // 1.5.0: every picked style runs as a decor transform with the
+            // Non-chat screens run the decor slide with the
             // system window transition suppressed via overridePendingTransition
             // (0,0). Module anim resources cannot be loaded by LINE's window
             // transition (they live in the module package), and decor transforms
@@ -670,7 +614,7 @@ final class Animations {
             // falling particles keep the frame budget.
             suppressSystemTransition(activity);
             prepareEnter(activity);
-          } else if (noTransitionActive() || customTransition()) {
+          } else {
             suppressSystemTransition(activity);
           }
         } catch (Throwable t) {
@@ -735,16 +679,6 @@ final class Animations {
           // to whatever is underneath / resumes next.
           if (!swipeCompleting) sweepStaleLayers(activity, "finish", false);
           if (isTrampoline(activity)) return chain.proceed();
-          if (isChatActivity(activity) && !noTransitionActive()
-              && !iosPushSystemChat()) {
-            // System-window exit pauses with a history meter below instead.
-            pauseParticlesBriefly();
-            Activity prev = previousActivity.get();
-            if (prev != null && prev != activity) {
-              resetContentTransform(prev);
-              resetDecorTransform(prev);
-            }
-          }
           if (isChatActivity(activity) && iosPushSystemChat()
               && lastResumed.get() == activity
               && !finishAllowed.contains(activity)) {
@@ -773,7 +707,7 @@ final class Animations {
             startPop(activity);
             return null; // Real finish runs when the pop animation ends (or times out).
           }
-          if (noTransitionActive() || customTransition()) suppressSystemTransition(activity);
+          suppressSystemTransition(activity);
         } catch (Throwable t) {
           Log.w(TAG, "Animations pop handling failed, finishing normally", t);
           finishingAnimated.remove(activity);
@@ -784,7 +718,7 @@ final class Animations {
     } catch (Throwable t) {
       Log.w(TAG, "Animations finish hook failed", t);
     }
-    // Whatever LINE asks for, our style wins while a custom transition is selected.
+    // Whatever LINE asks for, the iOS slide wins (1.6.9, only style).
     try {
       Method override = Activity.class.getDeclaredMethod(
           "overridePendingTransition", int.class, int.class);
@@ -818,10 +752,8 @@ final class Animations {
             return chain.proceed(new Object[] {pair[0], pair[1]});
           }
         }
-        if (noTransitionActive() || customTransition()) {
-          return chain.proceed(new Object[] {0, 0});
-        }
-        return chain.proceed();
+        // Non-chat screens: decor slide replaces LINE's transition.
+        return chain.proceed(new Object[] {0, 0});
       });
       ok++;
     } catch (Throwable t) {
@@ -853,10 +785,7 @@ final class Animations {
                   new Object[] {chain.getArg(0), pair[0], pair[1]});
             }
           }
-          if (noTransitionActive() || customTransition()) {
-            return chain.proceed(new Object[] {chain.getArg(0), 0, 0});
-          }
-          return chain.proceed();
+          return chain.proceed(new Object[] {chain.getArg(0), 0, 0});
         });
         ok++;
       } catch (Throwable t) {
@@ -935,8 +864,7 @@ final class Animations {
   private static boolean noTransitionActive() {
     // 0% global speed means instant everywhere, including the system window transition
     // (whose animation resources load outside this process and cannot be duration-scaled).
-    return EffectSettings.TRANSITION_NONE.equals(settings.transitionStyle)
-        || settings.animSpeedPercent <= 0;
+    return settings.animSpeedPercent <= 0;
   }
 
   private static void suppressSystemTransition(Activity activity) {
@@ -986,10 +914,6 @@ final class Animations {
       animPopExit = findAnim(res, pkg, "slide_out_right", "activity_slide_out_right",
           "anim_slide_out_right", "push_right_out", "slide_right_out", "exit_to_right",
           "fragment_slide_out_right", "slide_out_to_right");
-      animZoomEnter = findAnim(res, pkg, "zoom_in", "scale_in", "fade_in_zoom",
-          "popup_enter", "zoom_enter");
-      animZoomExit = findAnim(res, pkg, "zoom_out", "scale_out", "fade_out_zoom",
-          "popup_exit", "zoom_exit");
       boolean linePush = animPushEnter != 0 && animPushExit != 0;
       // Framework internal slide pair (slide_in_right/slide_out_left are
       // not public android.R.anim ids, but resolve by name) before any
@@ -1004,12 +928,9 @@ final class Animations {
       if (animPushExit == 0) animPushExit = android.R.anim.fade_out;
       if (animPopEnter == 0) animPopEnter = android.R.anim.slide_in_left;
       if (animPopExit == 0) animPopExit = android.R.anim.slide_out_right;
-      if (animZoomEnter == 0) animZoomEnter = android.R.anim.fade_in;
-      if (animZoomExit == 0) animZoomExit = android.R.anim.fade_out;
       transitionMode = linePush ? "system (LINE anim)" : "system (android anim fallback)";
       systemAnimNames = "push=" + resName(res, animPushEnter) + "/" + resName(res, animPushExit)
-          + " pop=" + resName(res, animPopEnter) + "/" + resName(res, animPopExit)
-          + " zoom=" + resName(res, animZoomEnter) + "/" + resName(res, animZoomExit);
+          + " pop=" + resName(res, animPopEnter) + "/" + resName(res, animPopExit);
       systemAnimsResolved = true;
       Log.i(TAG, "Animations system transition: " + transitionMode + " " + systemAnimNames);
       return true;
@@ -1040,12 +961,6 @@ final class Animations {
   }
 
   private static int[] systemPair(boolean entering) {
-    boolean zoom = EffectSettings.TRANSITION_IOS_ZOOM.equals(settings.transitionStyle);
-    if (zoom) {
-      return entering
-          ? new int[] {animZoomEnter, animZoomExit}
-          : new int[] {animZoomEnter, animZoomExit};
-    }
     return entering
         ? new int[] {animPushEnter, animPushExit}
         : new int[] {animPopEnter, animPopExit};
@@ -1203,23 +1118,15 @@ final class Animations {
       return;
     }
     if (isChatDestination(intent)) {
-      // 1.5.2: chat enter runs our decor translation (see prepareEnter);
-      // suppress LINE's window transition so the two never stack. The old
-      // 1.5.1 "system transition" path was in fact suppressed to (0,0) by
-      // the override hooks whenever a custom style was picked, which read
-      // as a hard cut with no animation at all.
+      // Global speed 0%: instant chat enter, suppress LINE's transition.
       suppressSystemTransition(caller);
-      if (!noTransitionActive()) pauseParticlesBriefly();
-      // The list underneath must be at identity when revealed later.
       resetContentTransform(caller);
       resetDecorTransform(caller);
-      lastTransition = "enter chat " + chatEffectiveStyle() + " " + simple;
+      lastTransition = "enter chat ios_push instant " + simple;
       return;
     }
-    if (noTransitionActive() || customTransition()) {
-      suppressSystemTransition(caller);
-      lastTransition = "enter decor " + settings.transitionStyle + " " + simple;
-    }
+    suppressSystemTransition(caller);
+    lastTransition = "enter decor ios_push " + simple;
   }
 
   private static boolean isSplashOrLauncher(Activity activity) {
@@ -1246,12 +1153,6 @@ final class Animations {
     if (settings.animSpeedPercent <= 0) return false;
     if (isSplashOrLauncher(activity) || isTrampoline(activity)) return false;
     Activity previous = lastResumed.get();
-    if (isChatActivity(activity)) {
-      // Chat always animates (default degrades to iOS push) unless none.
-      if (EffectSettings.TRANSITION_NONE.equals(chatEffectiveStyle())) return false;
-    } else if (!customTransition() && !chatListClickZoom(activity, previous)) {
-      return false;
-    }
     // Cold start / return from background: no previous screen to push over.
     if (previous == null || previous == activity || previous.isFinishing()) return false;
     // Dialog-like (wrap-content) windows keep LINE's own presentation.
@@ -1312,12 +1213,6 @@ final class Animations {
     }, 1500);
     Activity previous = lastResumed.get();
     previousActivity = new WeakReference<>(previous);
-    String effective = isChatActivity(activity) ? chatEffectiveStyle()
-        : chatListClickZoom(activity, previous)
-            ? EffectSettings.TRANSITION_CLICK_ZOOM : settings.transitionStyle;
-    synchronized (activityTransitionStyle) {
-      activityTransitionStyle.put(activity, effective);
-    }
     makeWindowTransparent(activity);
     if (isChatActivity(activity)) {
       // Whole-decor translation set in onPostCreate, before the first
@@ -1332,10 +1227,8 @@ final class Animations {
       applyEnterInitial(content, activity);
       beginLayer(content);
     } else {
-      // 1.5.3: Compose chat rooms often have no content child yet at
-      // onPostCreate; the old code skipped the enter entirely, which is
-      // why click-zoom never fired from the chat list. Stay pending and
-      // apply the initial transform on resume, before the first frame.
+      // Compose screens may have no content child yet at onPostCreate;
+      // stay pending and apply the initial transform on resume.
       lastTransition = "enter deferred (no content yet) "
           + activity.getClass().getSimpleName();
     }
@@ -1345,117 +1238,26 @@ final class Animations {
   }
 
 
-  // ---- 1.5.0 transition list transforms -------------------------------------
-  // Styles inspired by AwesomeNavigation, LightNavigation (13 styles),
-  // glide_transitions and FragmentAnimations (cube/flip). All run as decor
-  // transforms; rotation styles set cameraDistance so the 3D turn has depth.
-
-  private static float parallaxFrac() { return settings.parallaxPercent / 100f; }
-  private static float depthFrac() { return settings.transitionDepthPercent / 50f; }
+  // ---- iOS slide decor transform (non-chat screens; chat uses the
+  // system-window slide, swipe-back its own gesture) ------------------------
 
   private static int screenHeight(Activity activity) {
     return activity.getResources().getDisplayMetrics().heightPixels;
   }
 
-  private static void setPivot(View v, float px, float py) {
-    int w = v.getWidth() > 0 ? v.getWidth()
-        : v.getResources().getDisplayMetrics().widthPixels;
-    int h = v.getHeight() > 0 ? v.getHeight()
-        : v.getResources().getDisplayMetrics().heightPixels;
-    v.setPivotX(w * px);
-    v.setPivotY(h * py);
-    v.setCameraDistance(Math.max(w, h) * 4f);
-  }
-
-  /** Entering screen's starting transform for the picked style. */
+  /** Entering screen starts one width to the right, slides to identity. */
   private static void applyEnterInitial(View content, Activity activity) {
-    int w = screenWidth(activity);
-    int h = screenHeight(activity);
-    content.setTranslationX(0f);
+    content.setTranslationX(screenWidth(activity));
     content.setTranslationY(0f);
     content.setScaleX(1f);
     content.setScaleY(1f);
     content.setAlpha(1f);
     content.setRotationY(0f);
-    switch (styleFor(activity)) {
-      case EffectSettings.TRANSITION_IOS_PUSH:
-        content.setTranslationX(w);
-        break;
-      case EffectSettings.TRANSITION_FADE:
-        content.setAlpha(0f);
-        break;
-      case EffectSettings.TRANSITION_SCALE_FADE: {
-        // Hero morph: start scale deepens with the morph strength.
-        float start = settings.heroMorphEnabled
-            ? 1f - 0.30f * (settings.heroMorphPercent / 100f) : 0.92f;
-        content.setScaleX(start); content.setScaleY(start); content.setAlpha(0f);
-        break;
-      }
-      case EffectSettings.TRANSITION_ZOOM: {
-        float start = settings.heroMorphEnabled
-            ? 1f - 0.55f * (settings.heroMorphPercent / 100f) : 0.6f;
-        content.setScaleX(start); content.setScaleY(start);
-        break;
-      }
-      case EffectSettings.TRANSITION_CUBE:
-        setPivot(content, 0f, 0.5f);
-        content.setRotationY(70f * depthFrac());
-        content.setTranslationX(w * 0.55f);
-        break;
-      case EffectSettings.TRANSITION_FLIP:
-        setPivot(content, 0.5f, 0.5f);
-        content.setRotationY(90f * depthFrac());
-        content.setAlpha(0f);
-        break;
-      case EffectSettings.TRANSITION_DOOR:
-        setPivot(content, 0f, 0.5f);
-        content.setRotationY(-70f * depthFrac());
-        break;
-      case EffectSettings.TRANSITION_STACK: {
-        float start = 1f - 0.05f * depthFrac();
-        content.setTranslationY(h * 0.12f);
-        content.setScaleX(start); content.setScaleY(start); content.setAlpha(0f);
-        break;
-      }
-      case EffectSettings.TRANSITION_BOTTOM:
-        content.setTranslationY(h);
-        break;
-      case EffectSettings.TRANSITION_CLICK_ZOOM: {
-        float[] origin = clickZoomOriginFor(activity);
-        setPivot(content, origin[0], origin[1]);
-        float start = clickZoomStart();
-        content.setScaleX(start); content.setScaleY(start);
-        content.setAlpha(0f);
-        break;
-      }
-      default:
-        break;
-    }
   }
 
-  private static float[] clickZoomOriginFor(Activity activity) {
-    synchronized (clickZoomOrigins) {
-      float[] origin = clickZoomOrigins.get(activity);
-      if (origin == null) {
-        // Fresh tap (within 2s) wins; otherwise centre.
-        origin = SystemClock.elapsedRealtime() - tapOriginAt < 2000
-            ? new float[] {tapOriginX, tapOriginY}
-            : new float[] {0.5f, 0.5f};
-        clickZoomOrigins.put(activity, origin);
-      }
-      return origin;
-    }
-  }
-
-  private static float clickZoomStart() {
-    float start = settings.clickZoomStartPercent / 100f;
-    // Degraded frames: start closer to full size (less area to composite).
-    return start + (1f - start) * (1f - effectDegrade) * 0.6f;
-  }
-
-  /** Previous screen's target while the new one enters (parallax / recede). */
-  private static void animatePreviousForEnter(Activity previous, String enterStyle) {
-    // New 1.5.1 flash fix: never transform the screen underneath. Parallax/
+  /** Previous screen stays at identity while the new one enters. */
+  private static void animatePreviousForEnter(Activity previous) {
+    // 1.5.1 flash fix: never transform the screen underneath. Parallax/
     // scale/dim on the chat list forced its Compose rows (avatars) through
     // a hardware layer, so avatars vanished and reappeared, and any leftover
     // transform flashed when swipe-back revealed the list live. The entering
@@ -1465,11 +1267,8 @@ final class Animations {
     if (content != null) endLayer(content);
   }
 
-  /** Previous screen's starting transform when a pop reveals it again. */
-  private static void applyPreviousPopInitial(
-      View prevContent, Activity previous, String popStyle) {
-    // Revealed screen starts at identity (see animatePreviousForEnter):
-    // no parallax/dim to restore, so no resume-time flash or jump.
+  /** Revealed screen starts at identity when a pop uncovers it. */
+  private static void applyPreviousPopInitial(View prevContent) {
     prevContent.animate().cancel();
     prevContent.setTranslationX(0f);
     prevContent.setTranslationY(0f);
@@ -1479,55 +1278,9 @@ final class Animations {
     prevContent.setRotationY(0f);
   }
 
-  /** Departing screen's pop target (reverse of enter). */
+  /** Departing screen slides back out to the right (reverse of enter). */
   private static void applyPopTarget(ViewPropertyAnimator anim, Activity activity) {
-    int w = screenWidth(activity);
-    int h = screenHeight(activity);
-    View content = contentView(activity);
-    switch (styleFor(activity)) {
-      case EffectSettings.TRANSITION_IOS_PUSH:
-        anim.translationX(w);
-        break;
-      case EffectSettings.TRANSITION_FADE:
-        anim.alpha(0f);
-        break;
-      case EffectSettings.TRANSITION_SCALE_FADE:
-        anim.scaleX(0.92f).scaleY(0.92f).alpha(0f);
-        break;
-      case EffectSettings.TRANSITION_ZOOM:
-        anim.scaleX(0.6f).scaleY(0.6f);
-        break;
-      case EffectSettings.TRANSITION_CUBE:
-        if (content != null) setPivot(content, 1f, 0.5f);
-        anim.rotationY(-70f * depthFrac()).translationX(w * 0.55f);
-        break;
-      case EffectSettings.TRANSITION_FLIP:
-        if (content != null) setPivot(content, 0.5f, 0.5f);
-        anim.rotationY(-90f * depthFrac()).alpha(0f);
-        break;
-      case EffectSettings.TRANSITION_DOOR:
-        if (content != null) setPivot(content, 1f, 0.5f);
-        anim.rotationY(70f * depthFrac());
-        break;
-      case EffectSettings.TRANSITION_STACK:
-        anim.translationY(h * 0.12f).scaleX(0.95f).scaleY(0.95f).alpha(0f);
-        break;
-      case EffectSettings.TRANSITION_BOTTOM:
-        anim.translationY(h);
-        break;
-      case EffectSettings.TRANSITION_CLICK_ZOOM: {
-        if (content != null) {
-          float[] origin = clickZoomOriginFor(activity);
-          setPivot(content, origin[0], origin[1]);
-        }
-        float start = clickZoomStart();
-        anim.scaleX(start).scaleY(start).alpha(0f);
-        break;
-      }
-      default:
-        anim.alpha(0f);
-        break;
-    }
+    anim.translationX(screenWidth(activity));
   }
 
   private static void makeWindowTransparent(Activity activity) {
@@ -1752,11 +1505,11 @@ final class Animations {
         }
         Object tag = child.getTag();
         boolean ours = DIM_TAG.equals(tag) || SHADOW_TAG.equals(tag)
-            || RETURN_COVER_TAG.equals(tag);
+            || SCRIM_TAG.equals(tag) || RETURN_COVER_TAG.equals(tag);
         if (!ours) continue;
         if (keepActiveSwipe
             && (child == swipeSnapshotView || child == swipeBackdrop
-                || child == swipeShadow)) {
+                || child == swipeShadow || child == swipeScrim)) {
           SakuraView.makeTouchThrough(child);
           continue;
         }
@@ -1775,6 +1528,7 @@ final class Animations {
         if (child == swipeSnapshotView) swipeSnapshotView = null;
         if (child == swipeBackdrop) swipeBackdrop = null;
         if (child == swipeShadow) swipeShadow = null;
+        if (child == swipeScrim) swipeScrim = null;
         if (child == returnCoverView) {
           returnCoverView = null;
           if (returnCoverShownBitmap != null
@@ -1950,7 +1704,7 @@ final class Animations {
     startFrameMeter(duration, "enter", activity.getClass().getSimpleName(), 0);
     Activity previous = previousActivity.get();
     if (previous != null && previous != activity && !previous.isFinishing()) {
-      animatePreviousForEnter(previous, styleFor(activity));
+      animatePreviousForEnter(previous);
     }
     beginLayer(content);
     content.animate().cancel();
@@ -1970,15 +1724,11 @@ final class Animations {
       }
       restoreWindowBg(activity);
     };
-    boolean springy = EffectSettings.TRANSITION_SCALE_FADE.equals(styleFor(activity))
-        || EffectSettings.TRANSITION_ZOOM.equals(styleFor(activity))
-        || EffectSettings.TRANSITION_CLICK_ZOOM.equals(styleFor(activity))
-        || EffectSettings.TRANSITION_STACK.equals(styleFor(activity));
     content.animate()
         .translationX(0f).translationY(0f)
         .scaleX(1f).scaleY(1f).alpha(1f).rotationY(0f)
         .setDuration(duration)
-        .setInterpolator(springy ? Motion.snappy() : IOS_CURVE)
+        .setInterpolator(IOS_CURVE)
         .withEndAction(end)
         .start();
     // Safety: never leave a screen transformed or particles paused if interrupted.
@@ -2106,17 +1856,6 @@ final class Animations {
   private static boolean shouldAnimatePop(Activity activity) {
     if (isExcludedPreview(activity)) return false;
     if (settings.animSpeedPercent <= 0) return false;
-    if (isChatActivity(activity)) {
-      // Chat pop: decor slides back out (translation only, no shrink).
-      // Swipe-back keeps its own gesture and atomic finish.
-      if (EffectSettings.TRANSITION_NONE.equals(chatEffectiveStyle())) return false;
-      synchronized (activityTransitionStyle) {
-        activityTransitionStyle.put(activity, chatEffectiveStyle());
-      }
-    } else if (!customTransition()
-        && !EffectSettings.TRANSITION_CLICK_ZOOM.equals(styleFor(activity))) {
-      return false;
-    }
     if (finishAllowed.contains(activity) || finishingAnimated.contains(activity)) return false;
     if (isSplashOrLauncher(activity) || isTrampoline(activity)) return false;
     Activity previous = previousActivity.get();
@@ -2131,8 +1870,7 @@ final class Animations {
    * guarantees the finish always happens even if the animator never ends.
    */
   private static void startPop(Activity activity) {
-    lastTransition = "pop " + styleFor(activity) + " "
-        + activity.getClass().getSimpleName();
+    lastTransition = "pop ios_push " + activity.getClass().getSimpleName();
     finishingAnimated.add(activity);
     Activity previous = previousActivity.get();
     long duration = transitionDuration(pushBaseMs());
@@ -2143,7 +1881,7 @@ final class Animations {
       try {
         View prevContent = contentView(previous);
         if (prevContent != null) {
-          applyPreviousPopInitial(prevContent, previous, styleFor(activity));
+          applyPreviousPopInitial(prevContent);
           beginLayer(prevContent);
         }
       } catch (Throwable ignored) {
@@ -2168,11 +1906,7 @@ final class Animations {
           .setDuration(duration)
           .setInterpolator(IOS_CURVE)
           .withEndAction(complete);
-      if (EffectSettings.TRANSITION_BOTTOM.equals(styleFor(activity))) {
-        animator.translationY(screenHeight(activity));
-      } else {
-        animator.translationX(screenWidth(activity));
-      }
+      animator.translationX(screenWidth(activity));
       animator.start();
       mainHandler.postDelayed(complete, Math.min(POP_TIMEOUT_MS, duration + 400));
       return;
@@ -2312,8 +2046,7 @@ final class Animations {
       }
     }
     if (pendingEnter.remove(activity)) {
-      lastTransition = "enter " + styleFor(activity) + " "
-          + activity.getClass().getSimpleName();
+      lastTransition = "enter ios_push " + activity.getClass().getSimpleName();
       if (isChatActivity(activity)) {
         // Decor initial transform synchronously on resume, before the
         // first drawn frame (already set in onPostCreate; re-assert).
@@ -2339,6 +2072,11 @@ final class Animations {
       View decor = activity.getWindow() != null ? activity.getWindow().peekDecorView() : null;
       long navDelay = 600 + returnWorkDeferDelayMs();
       if (decor != null) decor.postDelayed(() -> attachBottomNavBounce(activity), navDelay);
+    }
+    // 1.6.10 Liquid Glass (default off): main tab bar / chat header+input.
+    if (settings.liquidGlassEnabled && !isExcludedPreview(activity)) {
+      ElasticGlass.scheduleGlass(activity, settings,
+          isMainActivity(activity), isChatActivity(activity));
     }
   }
 
@@ -2539,6 +2277,7 @@ final class Animations {
   private static volatile int swipeDecorHeight;
   private static View swipeBackdrop;
   private static View swipeShadow;
+  private static View swipeScrim;
   private static View swipeSnapshotView;
   private static boolean swipeEdgeStart;
   private static long swipeLastEventKey = -1;
@@ -2879,6 +2618,14 @@ final class Animations {
           // long-press must not arm anything either (observe only
           // records tap origin, swipe arming is chat-only below).
           if (!isExcludedPreview(activity)) observeTapAndScroll(activity, event);
+        } catch (Throwable ignored) {
+        }
+        try {
+          // 1.6.10 elastic bubbles + glass indicator: observe only,
+          // never consumes, preview hands-off.
+          ElasticGlass.observeTouch(activity, event, settings,
+              isChatActivity(activity), isMainActivity(activity),
+              isExcludedPreview(activity));
         } catch (Throwable ignored) {
         }
         try {
@@ -3488,6 +3235,20 @@ final class Animations {
         SakuraView.makeTouchThrough(swipeBackdrop);
         decorGroup.addView(swipeBackdrop, 0, fullDecorParams(decor, decor.getWidth()));
       }
+      // 1.6.7 scrim: full-screen dim ABOVE the revealed previous page
+      // (live translucent window / snapshot / backdrop) but BELOW the
+      // moving page group, so only the revealed area is darkened, iOS
+      // style. Alpha fades with drag progress in applySwipeTransforms;
+      // at completion it is 0 (no flash on finish), on snap-back it is
+      // back at max while the page covers it (invisible removal).
+      swipeScrim = new View(activity);
+      swipeScrim.setBackgroundColor(Color.BLACK);
+      swipeScrim.setAlpha(SWIPE_SCRIM_MAX_ALPHA);
+      swipeScrim.setTag(SCRIM_TAG);
+      SakuraView.makeTouchThrough(swipeScrim);
+      int scrimIndex = (swipeSnapshotView != null || swipeBackdrop != null) ? 1 : 0;
+      decorGroup.addView(swipeScrim, scrimIndex,
+          fullDecorParams(decor, decor.getWidth()));
       swipeShadow = new View(activity);
       GradientDrawable shadow = new GradientDrawable(
           GradientDrawable.Orientation.LEFT_RIGHT,
@@ -3498,7 +3259,8 @@ final class Animations {
       SakuraView.makeTouchThrough(swipeShadow);
       int shadowWidth = Math.round(28f * density);
       swipeShadow.setTranslationX(-shadowWidth);
-      decorGroup.addView(swipeShadow, 1, fullDecorParams(decor, shadowWidth));
+      decorGroup.addView(swipeShadow, scrimIndex + 1,
+          fullDecorParams(decor, shadowWidth));
     } catch (Throwable t) {
       Log.w(TAG, "Animations swipe backdrop failed", t);
       // 1.6.1: partial layer stack from a failed setup is removed now;
@@ -3587,9 +3349,10 @@ final class Animations {
       for (int i = 0; i < decorGroup.getChildCount(); i++) {
         View child = decorGroup.getChildAt(i);
         if (child == swipeSnapshotView || child == swipeShadow
-            || child == swipeBackdrop) continue;
+            || child == swipeBackdrop || child == swipeScrim) continue;
         if (child instanceof SakuraView) continue;
         if (DIM_TAG.equals(child.getTag()) || SHADOW_TAG.equals(child.getTag())
+            || SCRIM_TAG.equals(child.getTag())
             || RETURN_COVER_TAG.equals(child.getTag())) continue;
         if (!swipeMovingViews.contains(child)) {
           // If it appeared mid-drag it has not been translated yet; its
@@ -3670,13 +3433,21 @@ final class Animations {
     return dimension * c * distance / (dimension + c * distance);
   }
 
-  /** Only the chat layer group + edge shadow move; snapshot stays static. */
+  /**
+   * Only the chat layer group + edge shadow move; snapshot stays static.
+   * 1.6.7: scrim alpha fades with progress (max at rest, 0 at full
+   * reveal). No transform on the previous page (parallax flicker history).
+   */
   private static void applySwipeTransforms(int width, float tx) {
     for (int i = 0; i < swipeMovingViews.size(); i++) {
       swipeMovingViews.get(i).setTranslationX(swipeMovingOrigTx[i] + tx);
     }
     if (swipeShadow != null) {
       swipeShadow.setTranslationX(tx - swipeShadow.getWidth());
+    }
+    if (swipeScrim != null && width > 0) {
+      float progress = Math.max(0f, Math.min(1f, tx / width));
+      swipeScrim.setAlpha(SWIPE_SCRIM_MAX_ALPHA * (1f - progress));
     }
   }
 
@@ -3967,6 +3738,7 @@ final class Animations {
     if (preserveFinishingFrame) {
       swipeBackdrop = null;
       swipeShadow = null;
+      swipeScrim = null;
       swipeSnapshotView = null;
       swipeMovingViews.clear();
       swipeContent = null;
@@ -3993,6 +3765,9 @@ final class Animations {
       if (swipeShadow != null && swipeShadow.getParent() instanceof ViewGroup) {
         ((ViewGroup) swipeShadow.getParent()).removeView(swipeShadow);
       }
+      if (swipeScrim != null && swipeScrim.getParent() instanceof ViewGroup) {
+        ((ViewGroup) swipeScrim.getParent()).removeView(swipeScrim);
+      }
       if (swipeSnapshotView != null && swipeSnapshotView.getParent() instanceof ViewGroup) {
         ((ViewGroup) swipeSnapshotView.getParent()).removeView(swipeSnapshotView);
       }
@@ -4002,6 +3777,7 @@ final class Animations {
     endLayer(swipeSnapshotView);
     swipeBackdrop = null;
     swipeShadow = null;
+    swipeScrim = null;
     swipeSnapshotView = null;
     // 1.6.1: duplicates/orphans the fields no longer reference go too.
     // (Also covers animator-cancel cleanup: cancel -> onAnimationEnd ->
@@ -4993,10 +4769,9 @@ final class Animations {
   private static WeakReference<Activity> composeScrollActivity = new WeakReference<>(null);
 
   /**
-   * Tap-origin capture for click-zoom + vertical scroll velocity for the
-   * Compose transform. Cheap by design: DOWN/UP bookkeeping always, MOVE
-   * math only when a scroll effect is on and swipe-back is not dragging —
-   * the swipe gesture path itself gains no allocation or scanning.
+   * Tap bookkeeping + vertical scroll velocity for the Compose transform.
+   * Cheap by design: DOWN/UP bookkeeping always, MOVE math only when a
+   * scroll effect is on and swipe-back is not dragging.
    */
   private static void observeTapAndScroll(Activity activity, MotionEvent event) {
     int action = event.getActionMasked();
@@ -5008,44 +4783,12 @@ final class Animations {
       tapDownX = event.getX();
       tapDownY = event.getY();
       tapDownTime = event.getEventTime();
-      // Provisional click-zoom origin from DOWN on the chat list, so the
-      // tapped row is recorded even if UP/startActivity races the hooks.
-      if (isMainActivity(activity)) {
-        View decor = activity.getWindow() != null
-            ? activity.getWindow().peekDecorView() : null;
-        int w = decor != null && decor.getWidth() > 0 ? decor.getWidth()
-            : screenWidth(activity);
-        int h = decor != null && decor.getHeight() > 0 ? decor.getHeight()
-            : screenHeight(activity);
-        if (w > 0 && h > 0) {
-          tapOriginX = Math.max(0f, Math.min(1f, event.getX() / w));
-          tapOriginY = Math.max(0f, Math.min(1f, event.getY() / h));
-          tapOriginAt = SystemClock.elapsedRealtime();
-        }
-      }
       composeLastY = event.getY();
       composeLastTime = event.getEventTime();
       composeScrollVelocity = 0f;
       return;
     }
     if (action == MotionEvent.ACTION_UP) {
-      float dx = event.getX() - tapDownX;
-      float dy = event.getY() - tapDownY;
-      float slop = 24f * activity.getResources().getDisplayMetrics().density;
-      if (dx * dx + dy * dy < slop * slop
-          && event.getEventTime() - tapDownTime < 600) {
-        View decor = activity.getWindow() != null
-            ? activity.getWindow().peekDecorView() : null;
-        int w = decor != null && decor.getWidth() > 0 ? decor.getWidth()
-            : screenWidth(activity);
-        int h = decor != null && decor.getHeight() > 0 ? decor.getHeight()
-            : screenHeight(activity);
-        if (w > 0 && h > 0) {
-          tapOriginX = Math.max(0f, Math.min(1f, event.getX() / w));
-          tapOriginY = Math.max(0f, Math.min(1f, event.getY() / h));
-          tapOriginAt = SystemClock.elapsedRealtime();
-        }
-      }
       if (scrollEffectOn()) scheduleComposeFrame(activity);
       return;
     }

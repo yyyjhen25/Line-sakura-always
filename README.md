@@ -2,7 +2,7 @@
 
 讓 Android 版 LINE 整年飄櫻花的獨立 Xposed 模組，1.0 起不只是櫻花：
 自訂聊天室分類、iOS 風格動畫與右滑返回、Material You 取色，
-都裝在一個約 263KB 的小模組裡（1.6.3）。
+都裝在一個約 263KB 的小模組裡（1.6.4）。
 
 <img src="docs/screenshot.jpg" alt="LINE 聊天室飄櫻花實機效果" width="320">
 
@@ -47,13 +47,15 @@ NPatch／Knot 版本與打包模式（Integrated／Local／Root）、重現步�
   自動退回懸浮分類列，功能照常可用。
 
 ### 動畫
-- 轉場動畫列表（1.5.0）：系統預設／iOS 滑入視差／淡入／縮放淡入／
-  立方體／翻頁／門開／堆疊／底部彈出／縮放／無動畫，動畫頁點選即
-  預覽並套用到 LINE 其他畫面；全域動畫速度 0–200% 縮放轉場時長。
+- 畫面轉場只有 iOS 滑入（1.6.9）：其他十種樣式（系統預設／淡入／
+  縮放淡入／立方體／翻頁／門開／堆疊／底部彈出／縮放／無動畫）與
+  隱藏的 ios_zoom／click_zoom 已刪除，動畫頁只剩一列 iOS 滑入（點按
+  預覽）；全域動畫速度 0–200% 縮放 decor 轉場時長，0% 立即切換。
+  舊設定／備份裡的轉場值自動遷移為 iOS 滑入。
 - 1.5.8：聊天室進出的 iOS 滑入改用系統視窗轉場（LINE slide 資源，
   SurfaceFlinger 移動整個視窗 surface），不再 decor 平移、不再等冷載入，
   第一次點沒點過的聊天室也順；代價是這條路徑沒有底下列表視差，
-  全域速度滑桿不影響它。其他樣式與非聊天室畫面維持 decor 路徑；
+  全域速度滑桿不影響它。非聊天室畫面維持 decor 滑入路徑；
   飄落 overlay 在轉場與右滑期間暫停重繪（平常照飄）。
 - Telegram 式右滑返回：聊天室任意位置往右拖，底下揭示真實聊天列表
   （透明視窗，iOS 同款手感），拖不夠彈回；失敗時自動退回快照揭示。
@@ -70,7 +72,8 @@ NPatch／Knot 版本與打包模式（Integrated／Local／Root）、重現步�
 - Material You 取色＋accent 選擇（櫻花粉／月光金／夜空藍／新芽綠／HSV 自訂）：
   設定 App 與 LINE 內對話框同步換色。
 - 設定匯出／匯入備份（分類＋設定 JSON）、檢查更新、
-  探測與診斷（崩潰報告只含堆疊，不含聊天內容）。
+  探測與診斷（頂部 Hook 健康燈：原生分類／設定注入／右滑／預覽／
+  飄落天氣／DexKit／效能守護六列狀態燈；崩潰報告只含堆疊，不含聊天內容）。
 
 ## 安裝
 
@@ -105,7 +108,7 @@ Integrated 模式下 LINE 內嵌的模組需重新打包才會更新，只改設
 
 ## 已知限制
 
-- 原生分類合併依賴 LINE 26.19.2 內部結構；LINE 更新後若形狀驗證不符，
+- 原生分類合併依賴 LINE 內部結構（已適配 26.20.0 與 26.19.2 兩組錨點）；LINE 更新後若形狀驗證不符，
   自動退回懸浮分類列（飄落與其他功能不受影響）。
 - 全域動畫速度不影響 Compose 內部動畫；訊息／貼圖／導航動畫為實驗性。
 - Android 無公開 backdrop blur，Liquid Glass 為半透明＋高光近似，不會真折射。
@@ -121,6 +124,7 @@ Integrated 模式下 LINE 內嵌的模組需重新打包才會更新，只改設
 
 分類與動畫的 hook 思路受 Knot 啟發，程式碼為獨立實作，未複製 Knot 原始碼。
 介面光學原則參考 deepika-builds/liquid-glass（MIT）。
+DexKit 探測（1.6.8）使用 LuckyPray/DexKit 2.3.1（Apache-2.0，核心 LGPL-3.0）。
 
 ## 免責聲明
 
@@ -443,3 +447,226 @@ RAM／儲存條、LINE heap／卡頓、趨勢線與 Top App 圖表，周邊改�
 - **診斷**：`anim-swipe-back-last` 顯示 chat／subpage 與 owner
   class；新增 `anim-swipe-back-counts: chat=… subpage=… stack=…`。
 - **開關**：沿用既有「右滑返回」開關控制全部範圍，無新微調選項。
+
+## 1.6.4 LINE 26.20.0 適配
+
+- **背景**：LINE 更新到 26.20.0（262000117）後，混淆錨點全數改名，
+  1.6.3 的原生分類合併會因形狀驗證不符自動退回 overlay 分類列
+  （不會崩潰，但分類不再原生渲染）。
+- **查證**：取得官方簽章的 26.20.0 base APK（classes5/6.dex）逐一
+  對照：ChatListViewModel `y72.p1`（build `H6`／select `O6`、folders
+  flow 欄位 `Z`、selected flow 欄位 `A`）、sealed folder `b62.a`
+  （欄位 a/b/c/d 與 folderId 9000–9004 不變）、Friend `b62.a$b`、
+  頁面 ViewModel `y72.e1`（folderId 欄位 `b`、click `H6`／
+  long-press `a4`）、analytics label `n62.a.a`、click analytics
+  `q62.a.a`、UTS facade `c91.h3`（`o()` 回傳 enum `c91.h3$b`、
+  click／long-click `h`／`m`）。ChatHistoryActivity／
+  ChatHistoryPreviewActivity／MainActivity、設定頁
+  LineUserMainSettingsFragment 與 `setting_list`、ChatHistoryRequest、
+  假標題 resId 區段（26.20.0 無 0x7f0f 資源型別）皆不變。
+- **做法**：錨點改為版本 profile 列表（26.20.0 優先、26.19.2 相容），
+  每組先完整形狀驗證才安裝 hook；全不符時維持 overlay fallback。
+  右滑返回、預覽 hands-off、系統視窗轉場完全不動。
+- **診斷**：hook 狀態新增 `anchor-profile:` 行，顯示命中的 LINE
+  版本錨點（或 none 與各 profile 失敗原因）；各 hook 行改為通用名稱
+  並附實際錨點。
+
+## 1.6.5 天氣連動飄落＋新天氣效果
+
+- **新效果**（效果列表可手動選）：晴天太陽（暖色光點＋斜射光束，無卡通太陽臉）、
+  刮風落葉（葉子橫向被風吹、陣風忽強忽弱、方向依風向）、陰天雲絮（柔軟雲團橫移）、
+  雷雨微光（雨絲＋偶爾微弱閃電光暈）、霧氣（緩慢霧帶）、彩虹光點（淡彩虹弧＋粉彩光點）。
+  粒子數有上限、維持約 30fps、轉場 loadshed 不變。
+- **天氣連動開關**（效果頁）：開啟後依 Open-Meteo 目前天氣自動選效果，關閉恢復手動選擇；
+  手動選「關閉」仍是總開關。資料快取 30 分鐘，超過 3 小時或離線退回手動效果。
+- **位置方式**：自行設定城市（預設宜蘭市，含羅東／蘇澳／平溪／台北／台中／大肚等 16 城）
+  或跟隨定位（粗略定位權限，座標先四捨五入到 0.1 度約 11 公里才送 Open-Meteo，
+  精確座標不儲存、不記錄；移動超過約 10 公里或快取過期才更新；拒絕授權自動退回手動城市）。
+- **對照**：晴天→晴天太陽、晴夜→星空、多雲→雲絮（夜→星空）、陰天→雲絮、霧→霧氣、
+  毛毛雨出太陽／白天輕陣雨→彩虹光點、雨→雨絲（密度依降雨量）、雷雨→雷雨微光、
+  雪→雪花；乾冷天氣陣風 ≥39km/h 或持續風 ≥29km/h 時覆蓋為刮風落葉（雨雪雷不覆蓋）。
+- **隱私**：天氣只在設定 App 抓取，LINE 程序不連網，只收到天氣代碼／效果／密度速度／
+  城市標籤；診斷 `weather-link:` 行不含座標。設定頁顯示目前天氣、選定效果與更新時間，
+  點狀態行可立即更新。
+
+## 1.6.6 天氣效果重繪
+
+- 六種新天氣效果（晴天太陽／刮風落葉／陰天雲絮／雷雨微光／霧氣／彩虹光點）
+  全面重繪：改用預先渲染的柔邊漸層 sprite（雲團、霧帶、光點），不再用
+  硬邊橢圓與直線光束；AMOLED 純黑上 alpha 大幅降低（雲 19–34、霧 14–26、
+  彩虹弧三層柔邊、雷雨閃光上限降低），顏色改藍灰／低彩度秋色。
+- 雲絮更小更少更慢、霧帶更寬更淡；太陽改暖色光暈＋柔光束＋光塵；
+  落葉縮小、顏色柔和。粒子上限維持或降低，約 30fps 不變。
+
+## 1.6.7 右滑返回 scrim＋邊緣陰影
+
+- 右滑拖曳時，被露出的上一頁加一層 iOS 式暗幕（scrim）：拖曳開始
+  alpha 0.32，隨進度線性淡到 0，完成返回時無閃爍；取消回彈時暗幕
+  回到最深但被頁面蓋住，移除不可見。暗幕在上一頁之上、拖曳頁之下，
+  只暗露出的區域，不暗拖曳頁本身。
+- 拖曳頁左緣維持既有 28dp 漸層陰影（濃度沿用邊緣陰影設定）。
+- 不做上一頁視差 transform（閃爍前科）；觸控狀態機、預覽 hands-off、
+  系統視窗轉場、天氣效果皆不動。scrim 與陰影同為 touch-through，
+  並納入 stale-layer sweep 與 cleanup。
+
+## 1.6.8 DexKit 探測版
+
+- **目的**：只驗證 DexKit 能否在 NPatch 的 LINE 程序內運作，**不切換正式錨點**；
+  原生分類仍以人工版本 profile（26.20.0／26.19.2，形狀驗證）為準，
+  probe 結果不餵回任何正式路徑，失敗也不影響分類／右滑／預覽。
+- **做法**：LINE 冷啟動後延遲 6 秒、最低優先權背景執行緒跑一次：
+  先試 `System.loadLibrary("dexkit")`，不行就從 Sakura APK（再不行從 LINE APK）
+  解出 `lib/<abi>/libdexkit.so` 到 LINE cache 目錄載入；接著以結構簽名掃描
+  LINE base APK——Friend 資料夾建構子 `<init>(ArrayList, boolean)`＋數字 9001、
+  資料夾類別欄位型別 short＋int＋boolean＋List、build 方法
+  `(List) -> ArrayList`＋數字 9000——與手動 26.20.0 錨點比對是否命中。
+- **快取**：結果依 LINE APK 指紋（versionCode＋base/split 長度與 mtime 的
+  SHA-256 前綴）存在 LINE files 目錄；同版本暖重啟直接 `cache=hit` 不重掃，
+  LINE 更新自動失效重掃。載入失敗不快取，下次冷啟動重試。
+- **診斷**：hook 狀態新增一行
+  `dexkit-probe: load=ok:library|extract-module|extract-line|fail(例外類別)
+  cache=hit|miss|skip scanMs=… dex=… matches=friendCtor:<n>/<yes|no>,
+  folderClass:<n>/<yes|no>,build:<n>/<yes|no> manual=… fp=…`
+  （只含類別名與數字，不含聊天內容與路徑）。
+- **代價**：APK 由約 283KB 增至約 1.9MB（DexKit classes＋kotlin-stdlib＋
+  flatbuffers 進單一 dex，arm64-v8a／armeabi-v7a 兩份 .so 未壓縮存放）；
+  `libdexkit.so` 只依賴系統庫，不需 libc++_shared。
+- **授權**：DexKit（org.luckypray:dexkit 2.3.1）為 Apache-2.0，核心
+  （Core/）為 LGPL-3.0；flatbuffers-java 為 Apache-2.0，kotlin-stdlib 為
+  Apache-2.0。本專案以未修改的函式庫形式連結使用。
+
+## 1.6.9 Hook 健康燈＋轉場只留 iOS 滑入
+
+- **健康燈**：設定 App「探測與診斷」頂部新增七列狀態燈（Knot 式清單，
+  一功能一列、燈與狀態字在右）：原生分類錨點、LINE 設定頁注入、右滑
+  返回、長按預覽 hands-off、飄落／天氣連動、DexKit 探測、效能守護。
+  綠＝正常（已驗證運作）、黃＝降級（fallback 中或達門檻，如懸浮分類列、
+  快照揭示、天氣過期退手動、heap ≥85%）、紅＝失敗（無 fallback，如
+  DexKit 載入失敗、右滑 hook 安裝失敗）、灰＝尚未檢查或已關閉（不當
+  失敗）。LINE 更新後哪個 hook 死了，一眼看得到，不用等回報。
+- **來源**：只解析 LINE 已回報的既有診斷（hook_status＋效能報告）與
+  本機開關，**不新增任何 LINE hook**，不含聊天內容；複製診斷結果時
+  頂部附健康燈摘要。DexKit 探測（1.6.8）保留不變。
+- **轉場只留 iOS 滑入**（個人使用）：刪除設定列表其他十種樣式
+  （系統預設／淡入／縮放淡入／立方體／翻頁／門開／堆疊／底部彈出／
+  縮放／無動畫，11→1）與隱藏 legacy ios_zoom／click_zoom，共 12 個
+  style 值；對應 decor transform、zoom 系統動畫、點擊縮放 tap-origin
+  等代碼路徑一併移除。聊天室進出維持 1.5.8 系統視窗滑入、右滑返回
+  維持手勢＋1.6.7 scrim／邊緣陰影、預覽 hands-off 不動；非聊天室
+  畫面 decor 滑入。行為等同舊版選 iOS 滑入；舊設定／備份的轉場值
+  自動遷移為 ios_push，全域速度 0% 仍為立即切換。轉場深度／Hero／
+  點擊縮放的微調控制一併移除（數值欄位保留供備份相容，不再驅動
+  LINE 轉場）。
+
+## 1.6.10 彈性訊息氣泡＋Liquid Glass
+
+兩項皆為實驗性、**預設關閉**，健康燈／iOS 滑入／DexKit 探測保留不變。
+
+- **彈性訊息氣泡**（動畫設定 → 手勢與細節）：按壓聊天室訊息時 spring
+  彈性回饋（按壓縮小、放手彈回，拖曳時橡皮筋微跟隨）。只觀察觸控、
+  永不攔截：上下捲動、右滑回覆、右滑返回、長按預覽／選單一出現立刻
+  取消並彈回原狀，預覽頁完全 hands-off。LINE 聊天室為 Compose 繪製、
+  沒有逐則氣泡的 View，多數情況走整頁微彈性 fallback（以觸點為中心
+  scale 0.996）；診斷 `elastic-glass:` 行的 perView／fallback 計數會
+  顯示實機實際走哪條路。
+- **LINE Liquid Glass**（外觀）：主頁底欄加上半透明玻璃膠囊（漸層＋
+  亮邊＋陰影，**無即時模糊**，一層靜態 overlay 的幀成本）與 spring
+  指示膠囊跟隨分頁點按；聊天室頂欄與輸入列同款玻璃條。只在找得到
+  真實容器時才疊加：Knot 隱藏分頁時底欄不存在，自動跳過不浮空
+  （診斷 `bar=skipped-no-tabbar`），頂欄／輸入列找不到同樣跳過。
+  玻璃層全部 touch-through，關閉開關立即移除。
+- **診斷**：`elastic-glass: elastic=on/off perView=… fallback=…
+  cancels=… glass=on/off bar=… header=… input=… taps=…`
+  （只含計數與狀態，不含聊天內容）。
+
+## 1.6.11 DexKit 正式接管原生分類錨點
+
+探測證據（2026-12-21，LINE 26.20.0）：`load=ok:library scanMs=305`，
+friendCtor／build 唯一命中、folder class 在集合內，全與手動錨點一致。
+本版讓 DexKit 結構解析正式成為原生分類錨點的第一來源：
+
+- **優先序**：DexKit 快取錨點（依 LINE APK 指紋快取）→ 手動 profile
+  （26.20.0／26.19.2）→ 懸浮分類列。每一層安裝前都做完整形狀驗證，
+  快取來自舊版 LINE 也只會驗證失敗、自動退手動，不會裝錯 hook。
+- **不擋啟動**：冷掃描在低優先權背景執行緒非同步跑（約 0.3 秒量級），
+  本程序先由手動錨點（或懸浮列）承載；解析驗證通過後寫入快取，
+  下次啟動直接由 DexKit 接管。若快取與手動都未命中（新版 LINE 首跑），
+  解析完成後在同一程序晚裝 hook（rescue），不用等重啟。
+- **唯一性門檻**：friend ctor 與 build 方法必須各唯一命中，onSelected
+  必須是 ViewModel 上唯一的 `(Long)` 方法，兩個 StateFlow 欄位必須能
+  辨識（selected 被 onSelected 引用；folders 被 build 呼叫端引用或為
+  唯一剩餘候選），folder 模型欄位以型別唯一辨識。任一不唯一即
+  `resolved=partial`，不接管、維持手動／懸浮。
+- **點擊守衛**：DexKit 不推導守衛錨點；手動 profile 的核心名稱與解析
+  結果一致時合併其守衛（`guards=manual-merge`，該版已知可用），否則
+  core-only 並在診斷／健康燈明示守衛缺（`guards=none`）。
+- **診斷**：新增 `anchor-source: dexkit|manual|overlay`；`dexkit-probe:`
+  行尾加 `resolved=ok|partial|none guards=… takeover=active|rescue|
+  next-process|none anchor-source=…`（只含類別名與狀態）。
+- **健康燈**：DexKit 列改「DexKit 錨點」，顯示接管中／備援（已解析、
+  下次啟動接管）／core-only 守衛缺降級；原生分類列附錨點來源。
+- 彈性氣泡（幅度不變）、Liquid Glass、健康燈、iOS-only 轉場保留不變。
+
+## 1.6.12 DexKit 解析 v2＋健康燈六列
+
+實機回報（2026-12-21）：1.6.11 健康燈 DexKit 列黃燈「簽名不唯一未接管・
+手動錨點備援中・cache=hit」，原生分類仍由手動 26.20.0 錨點承載。
+friendCtor／build 唯一、folder class 在集合內（11 個候選）都成立，
+卡在後段某個「必須唯一」門檻。本版修解析、不動正式錨點優先序：
+
+- **交叉引用評分消歧**：folder 欄位以「被 folder 家族（sealed 子類）
+  建構子寫入」評分；onSelected 候選以寫入 StateFlow 欄位、9000–9004
+  常數、外部呼叫者評分；StateFlow 欄位改 DexKit 型別圖（介面／父類
+  *StateFlow* 或 getValue＋setValue/k）∪ 反射形狀辨識；selected flow
+  以 onSelected 寫入為準、folders flow 以 build 呼叫端寫入／呼叫 build
+  的方法寫入評分。唯一最高分才接管，同分仍 `resolved=partial`。
+  混淆名稱不作判準，手動 profile 仍只作驗證／備援與守衛合併。
+- **快取 schema v2**：舊快取（含 1.6.11 的 partial）一律失效重掃，
+  不會再 cache=hit 卡在未接管狀態。
+- **診斷 gates**：`dexkit-probe:` 新增 `gates=friend:…,build:…,
+  folderSet:…,family:…,fields:…,flows:…,selCand:…,selScore:…,
+  selFlow:…,foldFlow:…`，partial 時直接指出卡在哪個門檻與候選數；
+  健康燈黃燈列同步顯示 gates。
+- **健康燈六列**：依使用者要求移除「LINE 設定頁注入」列（注入功能
+  本身保留），摘要計數改為六列。
+
+## 1.6.13 DexKit 解析 v3：friend items 型別
+
+實機回報（2026-12-21，1.6.12）：健康燈 5 綠 1 黃，DexKit
+`gates=friend:1,build:1,folderSet:11,folderSuper:in,family:6,fields:1/1/1/1/0`。
+folder 四個欄位都唯一，唯 friend 子類的 List 欄位數為 0——該欄位
+宣告型別是 `ArrayList` 而非 `List`，exact-type 比對漏掉，解析在此
+partial、手動錨點備援（分類功能不受影響；右滑與長按預覽 hands-off
+同批回報綠燈）。
+
+- **items 欄位接受 List／ArrayList**：folder 與 friend 的 items 欄位
+  改多型別評分（仍以 folder 家族建構子寫入消歧，唯一最高分才接管，
+  同分仍 partial），不再要求宣告型別恰為 `List`。
+- **gates 展開**：`fields:` 尾項改計 List＋ArrayList，並新增
+  `friendList:<n>+arrayList:<n>` 明示兩種型別各自數量。
+- **快取 schema v3**：舊快取失效重掃。正式錨點優先序不變
+  （DexKit 快取 → 手動 profile → 懸浮列），混淆名稱不作判準。
+- **健康燈標題版本動態化**：複製診斷的「Hook 健康燈（x.y.z）」改讀
+  設定 App 實際 versionName，不再寫死 1.6.9。
+
+## 1.6.14 DexKit 解析 v4：flow 聯合配對
+
+實機回報（2026-12-21，1.6.13）：fields 已修好
+（`fields:1/1/1/1/1,friendList:0+arrayList:1`），但仍 partial：
+`flows:8,selCand:1,selScore:5,selFlow:2`。onSelected 同時碰兩個
+StateFlow 欄位（寫 selected id、又碰另一個 flow），依序唯一最高分
+在此同分卡住。
+
+- **selected／folders 聯合配對**：兩種角色同時對全部 flow 欄位評分，
+  只接受唯一最佳有序配對（selected ≠ folders）。selected 分數來自
+  onSelected 寫入（權重提高）與其他方法讀 flow＋9000–9004 常數
+  （比較 selected id）；folders 分數來自 build 呼叫端寫入／呼叫
+  build 的方法寫入（build 結果是 folder ArrayList，寫入目標即
+  folders flow）。
+- **泛型簽名**：反射讀欄位 generic type，若 R8 保留
+  `MutableStateFlow<Long>`／`MutableStateFlow<List<…>>` 則決定性
+  加減分；被剝除則不貢獻、靠交叉引用。
+- **gates 展開**：`selFlow:<n>:[分數…],foldFlow:<n>:[分數…],
+  generic:<Long數>/<List數>,pair:<總分|tie|none>`。
+- **快取 schema v4**：舊快取失效重掃。優先序與唯一性原則不變，
+  同分仍 partial、手動備援。

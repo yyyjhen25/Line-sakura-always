@@ -300,7 +300,7 @@ final class UiKit {
   static final int ICON_LOCK = 15;
   static final int ICON_SPARKLE = 16;
   static final int ICON_MOON = 17;
-  /** Effect picker icons: ICON_EFFECT_BASE + effect id (0..12). */
+  /** Effect picker icons: ICON_EFFECT_BASE + effect id (0..18). */
   static final int ICON_EFFECT_BASE = 100;
 
   /** A single vector icon, stroked/filled in one tint colour. */
@@ -542,7 +542,7 @@ final class UiKit {
       return path;
     }
 
-    /** Picker glyphs for effect ids 0..12 (see MainActivity.EFFECT_LABELS). */
+    /** Picker glyphs for effect ids 0..18 (see MainActivity.EFFECT_LABELS). */
     private void drawEffect(Canvas canvas, int id, float cx, float cy, float r) {
       switch (id) {
         case 0: // sakura
@@ -672,6 +672,70 @@ final class UiKit {
           canvas.drawPath(sp, fill);
           break;
         }
+        case 13: // sun: rays + warm core (no face)
+          for (int i = 0; i < 8; i++) {
+            double a = i * Math.PI / 4;
+            canvas.drawLine(cx + (float) Math.cos(a) * r * 0.58f,
+                cy + (float) Math.sin(a) * r * 0.58f,
+                cx + (float) Math.cos(a) * r * 0.95f,
+                cy + (float) Math.sin(a) * r * 0.95f, stroke);
+          }
+          canvas.drawCircle(cx, cy, r * 0.42f, fill);
+          break;
+        case 14: { // wind leaves: gust lines + leaf
+          canvas.drawLine(cx - r, cy - r * 0.45f, cx + r * 0.35f, cy - r * 0.45f, stroke);
+          canvas.drawArc(cx + r * 0.05f, cy - r * 0.75f, cx + r * 0.65f, cy - r * 0.15f,
+              270f, 180f, false, stroke);
+          canvas.drawLine(cx - r, cy + r * 0.05f, cx + r * 0.1f, cy + r * 0.05f, stroke);
+          Path leaf = new Path();
+          leaf.moveTo(cx + r * 0.25f, cy + r * 0.85f);
+          leaf.cubicTo(cx - r * 0.15f, cy + r * 0.45f, cx + r * 0.35f, cy + r * 0.1f,
+              cx + r * 0.85f, cy + r * 0.25f);
+          leaf.cubicTo(cx + r * 0.8f, cy + r * 0.75f, cx + r * 0.55f, cy + r * 0.9f,
+              cx + r * 0.25f, cy + r * 0.85f);
+          canvas.drawPath(leaf, fill);
+          break;
+        }
+        case 15: // cloud wisps
+          canvas.drawArc(cx - r * 0.95f, cy - r * 0.55f, cx + r * 0.15f, cy + r * 0.45f,
+              180f, 180f, false, stroke);
+          canvas.drawArc(cx - r * 0.25f, cy - r * 0.85f, cx + r * 0.95f, cy + r * 0.45f,
+              270f, 180f, false, stroke);
+          canvas.drawLine(cx - r * 0.95f, cy - r * 0.05f, cx - r * 0.95f, cy + r * 0.3f, stroke);
+          canvas.drawLine(cx - r * 0.7f, cy + r * 0.62f, cx + r * 0.75f, cy + r * 0.62f, stroke);
+          canvas.drawLine(cx - r * 0.35f, cy + r * 0.92f, cx + r * 0.45f, cy + r * 0.92f, stroke);
+          break;
+        case 16: { // thunder: cloud + bolt
+          canvas.drawArc(cx - r * 0.92f, cy - r * 0.95f, cx + r * 0.28f, cy + r * 0.2f,
+              180f, 180f, false, stroke);
+          canvas.drawArc(cx - r * 0.18f, cy - r * 0.75f, cx + r * 0.92f, cy + r * 0.2f,
+              270f, 180f, false, stroke);
+          Path bolt = new Path();
+          bolt.moveTo(cx + r * 0.18f, cy + r * 0.05f);
+          bolt.lineTo(cx - r * 0.28f, cy + r * 0.62f);
+          bolt.lineTo(cx + r * 0.02f, cy + r * 0.62f);
+          bolt.lineTo(cx - r * 0.18f, cy + r);
+          bolt.lineTo(cx + r * 0.42f, cy + r * 0.42f);
+          bolt.lineTo(cx + r * 0.1f, cy + r * 0.42f);
+          bolt.close();
+          canvas.drawPath(bolt, fill);
+          break;
+        }
+        case 17: // fog bands
+          canvas.drawLine(cx - r * 0.85f, cy - r * 0.55f, cx + r * 0.85f, cy - r * 0.55f, stroke);
+          canvas.drawLine(cx - r, cy - r * 0.12f, cx + r * 0.65f, cy - r * 0.12f, stroke);
+          canvas.drawLine(cx - r * 0.6f, cy + r * 0.3f, cx + r, cy + r * 0.3f, stroke);
+          canvas.drawLine(cx - r * 0.85f, cy + r * 0.72f, cx + r * 0.55f, cy + r * 0.72f, stroke);
+          break;
+        case 18: // rainbow arcs
+          for (int i = 0; i < 3; i++) {
+            float rr = r * (0.95f - i * 0.26f);
+            canvas.drawArc(cx - rr, cy - rr * 0.72f, cx + rr, cy + rr * 0.72f,
+                180f, 180f, false, stroke);
+          }
+          canvas.drawCircle(cx - r * 0.72f, cy + r * 0.42f, r * 0.1f, fill);
+          canvas.drawCircle(cx + r * 0.72f, cy + r * 0.42f, r * 0.1f, fill);
+          break;
         case 10: // confetti
         default: {
           float[][] pieces = {

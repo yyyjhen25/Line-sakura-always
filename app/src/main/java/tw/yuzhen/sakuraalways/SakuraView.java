@@ -1,7 +1,9 @@
 package tw.yuzhen.sakuraalways;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Shader;
 import android.graphics.Paint;
@@ -59,6 +61,18 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   private static final int[] STARFIELD_COLORS = {
     0xFFFFFFFF, 0xFFDCEEFF, 0xFFFFF3B0, 0xFFC9D6FF, 0xFFFFE3EC
   };
+  private static final int[] SUN_COLORS = {
+    0xFFFFE3A3, 0xFFFFD166, 0xFFFFF3D6, 0xFFFFC98A
+  };
+  private static final int[] LEAF_COLORS = {
+    0xFF8FA85C, 0xFFC4A454, 0xFFB27442, 0xFF7A9654, 0xFFCD9650
+  };
+  // 1.6.6: blue-gray tints, never pure white (white on AMOLED read as solid UFOs).
+  private static final int[] CLOUD_COLORS = {0xFFA8BCD4, 0xFF9FB4CC, 0xFFB4C6DA};
+  private static final int[] FOG_COLORS = {0xFFB2C4D2, 0xFFA6BACB, 0xFFBCCBD8};
+  private static final int[] RAINBOW_COLORS = {
+    0xFFFF8FA3, 0xFFFFC46B, 0xFFFFF3B0, 0xFF9BE3B0, 0xFF8FC7FF, 0xFFC9A7FF
+  };
   private static final int[] CONFETTI_COLORS = {
     0xFFFF6B8A, 0xFF4ECDC4, 0xFFFFD166, 0xFF6C8CFF, 0xFF95D66B, 0xFFC77DFF, 0xFFFF9F45
   };
@@ -89,6 +103,55 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   private final Paint petalGradientPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final RectF scratchRect = new RectF();
+  // 1.6.6 soft sprites: pre-rendered radial-gradient alpha bitmaps (built once),
+  // tinted per particle. Hard-edged ovals/lines read as cartoon geometry on
+  // AMOLED black; sprites fade to zero alpha at every edge.
+  private static Bitmap softDotSprite;
+  private static Bitmap cloudSprite;
+  private static Bitmap fogSprite;
+  private final Paint spritePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+  private final java.util.Map<Integer, LightingColorFilter> tintCache =
+      new java.util.HashMap<>();
+
+  private static Bitmap buildSprite(int w, int h, float[][] puffs) {
+    int[] pixels = new int[w * h];
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        float a = 0f;
+        for (float[] puff : puffs) {
+          float dx = (x / (float) w - puff[0]) / puff[2];
+          float dy = (y / (float) h - puff[1]) / puff[3];
+          float d = dx * dx + dy * dy;
+          if (d < 1f) a = Math.max(a, puff[4] * (1f - d) * (1f - d));
+        }
+        pixels[y * w + x] = (Math.min(255, (int) (a * 255f)) << 24) | 0x00FFFFFF;
+      }
+    }
+    return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
+  }
+
+  private static synchronized void ensureSprites() {
+    if (softDotSprite != null) return;
+    softDotSprite = buildSprite(64, 64, new float[][] {{0.5f, 0.5f, 0.5f, 0.5f, 1f}});
+    cloudSprite = buildSprite(256, 128, new float[][] {
+        {0.30f, 0.62f, 0.30f, 0.34f, 0.75f}, {0.48f, 0.48f, 0.30f, 0.42f, 1f},
+        {0.66f, 0.58f, 0.28f, 0.36f, 0.85f}, {0.80f, 0.66f, 0.20f, 0.26f, 0.6f},
+        {0.18f, 0.68f, 0.18f, 0.24f, 0.55f}});
+    fogSprite = buildSprite(256, 64, new float[][] {{0.5f, 0.5f, 0.5f, 0.5f, 1f}});
+  }
+
+  private void drawSprite(Canvas canvas, Bitmap sprite, float cx, float cy,
+      float w, float h, int color, float alpha) {
+    LightingColorFilter tint = tintCache.get(color);
+    if (tint == null) {
+      tint = new LightingColorFilter(color, 0);
+      tintCache.put(color, tint);
+    }
+    spritePaint.setColorFilter(tint);
+    spritePaint.setAlpha(clampAlpha(alpha));
+    scratchRect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
+    canvas.drawBitmap(sprite, null, scratchRect, spritePaint);
+  }
   // Seconds of effect time, advanced by dt * speedScale so pulse/twinkle/blink/flip
   // rhythms follow the speed setting without phase jumps when the slider moves.
   private float effectTimeSeconds;
@@ -293,7 +356,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   /** Applies new settings live: effect switches respawn particles, sliders just rescale them. */
   public void setSettings(EffectSettings newSettings) {
     if (newSettings == null) return;
-    boolean effectChanged = !settings.effect.equals(newSettings.effect);
+    boolean effectChanged = !settings.effectiveEffect().equals(newSettings.effectiveEffect());
     settings = newSettings;
     if (effectChanged) {
       particlePool.addAll(particles);
@@ -436,13 +499,13 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
   }
 
   private int baseCount(int width) {
-    switch (settings.effect) {
+    switch (settings.effectiveEffect()) {
       case EffectSettings.EFFECT_SNOW:
         return clampInt(width / Math.max(1, Math.round(14 * density)), 55, 95);
       case EffectSettings.EFFECT_MAPLE:
         return clampInt(width / Math.max(1, Math.round(38 * density)), 18, 34);
       case EffectSettings.EFFECT_RAIN:
-        return clampInt(width / Math.max(1, Math.round(9 * density)), 80, 140);
+        return clampInt(width / Math.max(1, Math.round(11 * density)), 64, 110);
       case EffectSettings.EFFECT_HEART:
       case EffectSettings.EFFECT_GINKGO:
         return clampInt(width / Math.max(1, Math.round(34 * density)), 16, 32);
@@ -459,6 +522,18 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         return clampInt(width / Math.max(1, Math.round(90 * density)), 5, 12);
       case EffectSettings.EFFECT_STARFIELD:
         return clampInt(width / Math.max(1, Math.round(7 * density)), 90, 170);
+      case EffectSettings.EFFECT_SUN:
+        return clampInt(width / Math.max(1, Math.round(20 * density)), 34, 64);
+      case EffectSettings.EFFECT_WIND_LEAVES:
+        return clampInt(width / Math.max(1, Math.round(40 * density)), 16, 32);
+      case EffectSettings.EFFECT_CLOUD:
+        return clampInt(width / Math.max(1, Math.round(150 * density)), 4, 7);
+      case EffectSettings.EFFECT_THUNDER:
+        return clampInt(width / Math.max(1, Math.round(9 * density)), 80, 140);
+      case EffectSettings.EFFECT_FOG:
+        return clampInt(width / Math.max(1, Math.round(210 * density)), 3, 5);
+      case EffectSettings.EFFECT_RAINBOW:
+        return clampInt(width / Math.max(1, Math.round(18 * density)), 38, 72);
       case EffectSettings.EFFECT_SAKURA:
       default:
         return clampInt(width / Math.max(1, Math.round(28 * density)), 28, 56);
@@ -471,11 +546,25 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     if (width <= 0 || height <= 0) return;
     float speedScale = settings.speedScale();
     effectTimeSeconds += dt * speedScale;
-    boolean rain = EffectSettings.EFFECT_RAIN.equals(settings.effect);
-    boolean meteor = EffectSettings.EFFECT_METEOR.equals(settings.effect);
-    boolean starfield = EffectSettings.EFFECT_STARFIELD.equals(settings.effect);
-    boolean bubble = EffectSettings.EFFECT_BUBBLE.equals(settings.effect);
-    boolean firefly = EffectSettings.EFFECT_FIREFLY.equals(settings.effect);
+    boolean rain = EffectSettings.EFFECT_RAIN.equals(settings.effectiveEffect());
+    boolean meteor = EffectSettings.EFFECT_METEOR.equals(settings.effectiveEffect());
+    boolean starfield = EffectSettings.EFFECT_STARFIELD.equals(settings.effectiveEffect());
+    boolean bubble = EffectSettings.EFFECT_BUBBLE.equals(settings.effectiveEffect());
+    boolean firefly = EffectSettings.EFFECT_FIREFLY.equals(settings.effectiveEffect());
+    boolean windLeaves = EffectSettings.EFFECT_WIND_LEAVES.equals(settings.effectiveEffect());
+    boolean cloud = EffectSettings.EFFECT_CLOUD.equals(settings.effectiveEffect());
+    boolean fog = EffectSettings.EFFECT_FOG.equals(settings.effectiveEffect());
+    boolean thunder = EffectSettings.EFFECT_THUNDER.equals(settings.effectiveEffect());
+    // Wind blows toward dir+180: x component sign drives leaf travel.
+    float windTowardX = 1f;
+    if (settings.weatherFresh() && settings.weatherWindDirDeg >= 0) {
+      double toward = Math.toRadians(settings.weatherWindDirDeg + 180.0);
+      windTowardX = (float) Math.sin(toward);
+      if (Math.abs(windTowardX) < 0.25f) windTowardX = windTowardX < 0 ? -0.25f : 0.25f;
+    }
+    // Gust envelope: slow swell + faster flutter, shared by all leaves.
+    float gust = 0.65f + 0.35f * (float) Math.sin(effectTimeSeconds * 0.7f)
+        + 0.18f * (float) Math.sin(effectTimeSeconds * 2.3f + 1.7f);
     float sizeScale = settings.sizeScale();
     // 1.5.1 particle tuning (100/100/0 = 1.5.0 physics).
     float swayScale = settings.particleSwayPercent / 100f;
@@ -486,7 +575,19 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     for (int i = 0, n = particles.size(); i < n; i++) {
       Particle particle = particles.get(i);
       float fall = particle.fallSpeed * speedScale;
-      if (firefly) {
+      if (windLeaves) {
+        // Blown sideways: horizontal gust speed dominates, gentle bobbing,
+        // fast tumble. fallSpeed stores the leaf's base wind speed.
+        particle.x += windTowardX * fall * particle.driftRatio * gust * dt;
+        particle.y += ((float) Math.sin(effectTimeSeconds * particle.swaySpeed
+            + particle.phase) * particle.sway + fall * 0.12f) * dt;
+        particle.rotation += particle.rotationSpeed * spinScale * gust * dt;
+      } else if (cloud || fog) {
+        // Slow horizontal drift; fog bands barely move, cloud wisps crawl.
+        particle.x += fall * particle.driftRatio * dt;
+        particle.y += (float) Math.sin(effectTimeSeconds * particle.swaySpeed
+            + particle.phase) * particle.sway * dt;
+      } else if (firefly) {
         // Free wander: independent smooth noise on each axis (different frequencies and
         // phases), so fireflies drift up, down, left and right instead of falling.
         // fallSpeed is only a faint downward bias so they eventually recycle.
@@ -514,7 +615,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
           // Near-still drift: tiny parallax sway, stars barely move.
           particle.x += (float) Math.sin(effectTimeSeconds * particle.swaySpeed
               + particle.phase) * particle.sway * swayScale * dt;
-        } else if (rain) {
+        } else if (rain || thunder) {
           particle.x += fall * particle.driftRatio * dt;
         } else {
           particle.x +=
@@ -525,7 +626,8 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         }
       }
       // Firefly extent covers the glow halo, not just the core dot.
-      float extent = particle.size * sizeScale * (firefly ? 4f : meteor ? 2.2f : 1f);
+      float extent = particle.size * sizeScale
+          * (firefly ? 4f : meteor ? 2.2f : (cloud || fog) ? 3.2f : 1f);
       if (bubble) {
         // Reached the top: vanish and respawn below the bottom edge.
         if (particle.y + extent < 0) resetParticle(particle, width, false);
@@ -537,8 +639,13 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         if (particle.x + extent < 0 || particle.y - extent > height) {
           resetParticle(particle, width, false);
         }
-      } else if (particle.x < -70 * density) particle.x = width + 50 * density;
-      else if (particle.x > width + 70 * density) particle.x = -50 * density;
+      } else if (particle.x < -extent - 70 * density) {
+        particle.x = width + extent + 50 * density;
+        if (windLeaves) particle.y = random.nextFloat() * Math.max(1, height);
+      } else if (particle.x > width + extent + 70 * density) {
+        particle.x = -extent - 50 * density;
+        if (windLeaves) particle.y = random.nextFloat() * Math.max(1, height);
+      }
     }
   }
 
@@ -553,8 +660,12 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     // Hoisted out of the particle loop (0.9.5): effect/sizeScale are frame-constant,
     // and the index loop avoids the Iterator allocation of for-each over ArrayList.
     // Together with the reused paints/paths/scratchRect, onDraw allocates nothing.
-    String effect = settings.effect;
+    String effect = settings.effectiveEffect();
     float sizeScale = settings.sizeScale();
+    ensureSprites();
+    if (EffectSettings.EFFECT_SUN.equals(effect)) drawSunAmbience(canvas);
+    if (EffectSettings.EFFECT_THUNDER.equals(effect)) drawLightningGlow(canvas);
+    if (EffectSettings.EFFECT_RAINBOW.equals(effect)) drawRainbowArc(canvas);
     for (int i = 0, n = particles.size(); i < n; i++) {
       Particle particle = particles.get(i);
       switch (effect) {
@@ -590,6 +701,24 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
           break;
         case EffectSettings.EFFECT_STARFIELD:
           drawStarfield(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_SUN:
+          drawSunMote(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_WIND_LEAVES:
+          drawWindLeaf(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_CLOUD:
+          drawCloudWisp(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_THUNDER:
+          drawRain(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_FOG:
+          drawFogBand(canvas, particle, sizeScale);
+          break;
+        case EffectSettings.EFFECT_RAINBOW:
+          drawRainbowMote(canvas, particle, sizeScale);
           break;
         case EffectSettings.EFFECT_SAKURA:
         default:
@@ -673,7 +802,11 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     canvas.drawLine(tailX, tailY, particle.x, particle.y, strokePaint);
     float headX = tailX + (particle.x - tailX) * 0.72f;
     float headY = tailY + (particle.y - tailY) * 0.72f;
-    strokePaint.setAlpha(Math.min(185, particle.alpha + 55));
+    boolean thunderRain =
+        EffectSettings.EFFECT_THUNDER.equals(settings.effectiveEffect());
+    strokePaint.setAlpha(thunderRain
+        ? Math.min(105, particle.alpha + 22)
+        : Math.min(185, particle.alpha + 55));
     canvas.drawLine(headX, headY, particle.x, particle.y, strokePaint);
   }
 
@@ -901,6 +1034,127 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     }
   }
 
+
+  /** Faint warm glow + soft diagonal god-ray bands (sprites, no hard lines). */
+  private void drawSunAmbience(Canvas canvas) {
+    float w = getWidth();
+    float h = getHeight();
+    float breathe = 0.85f + 0.15f * (float) Math.sin(effectTimeSeconds * 0.23f);
+    drawSprite(canvas, softDotSprite, w * 0.08f, -h * 0.04f,
+        w * 0.95f, w * 0.95f, 0xFFFFBE69, 20f * breathe);
+    for (int i = 0; i < 4; i++) {
+      float cx = w * (0.12f + i * 0.26f);
+      canvas.save();
+      canvas.translate(cx, h * 0.5f);
+      canvas.rotate(11f);
+      drawSprite(canvas, fogSprite, 0f, 0f,
+          w * (0.16f + i * 0.02f), h * 1.25f, 0xFFFFC46E,
+          (9f + i * 1.5f) * breathe);
+      canvas.restore();
+    }
+  }
+
+  /** Warm light motes: soft sprite halo + small core, gentle twinkle. */
+  private void drawSunMote(Canvas canvas, Particle particle, float sizeScale) {
+    float twinkle = 0.5f + 0.5f
+        * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    float r = particle.size * sizeScale * (0.85f + 0.3f * twinkle);
+    drawSprite(canvas, softDotSprite, particle.x, particle.y,
+        r * 5f, r * 5f, particle.color, particle.alpha * 0.33f * twinkle);
+    drawSprite(canvas, softDotSprite, particle.x, particle.y,
+        r * 1.7f, r * 1.7f, 0xFFFFE8BE, particle.alpha * (0.35f + 0.65f * twinkle));
+  }
+
+  /** Leaf tumbling sideways in the wind (petal path, muted autumn colours). */
+  private void drawWindLeaf(Canvas canvas, Particle particle, float sizeScale) {
+    float s = particle.size * sizeScale;
+    float fold = 0.4f + 0.6f * Math.abs(
+        (float) Math.cos(effectTimeSeconds * particle.aux + particle.auxPhase));
+    paint.setColor(particle.color);
+    paint.setAlpha(particle.alpha);
+    canvas.save();
+    canvas.translate(particle.x, particle.y);
+    canvas.rotate(particle.rotation);
+    canvas.scale(s * fold, s);
+    canvas.drawPath(PETAL_PATH, paint);
+    strokePaint.setColor(0xFF46502C);
+    strokePaint.setAlpha(Math.min(80, particle.alpha / 2));
+    strokePaint.setStrokeWidth(0.05f);
+    canvas.drawLine(0f, -0.5f, 0f, 0.85f, strokePaint);
+    canvas.restore();
+  }
+
+  /** Cloud wisp: irregular soft sprite, alpha 19-34, blue-gray. Subtle on black. */
+  private void drawCloudWisp(Canvas canvas, Particle particle, float sizeScale) {
+    float w = particle.size * sizeScale;
+    float breathe = 0.85f + 0.15f
+        * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    drawSprite(canvas, cloudSprite, particle.x, particle.y,
+        w, w * 0.5f, particle.color, particle.alpha * breathe);
+  }
+
+  /** Fog band: very wide soft sprite strata, alpha 14-26. */
+  private void drawFogBand(Canvas canvas, Particle particle, float sizeScale) {
+    float w = particle.size * sizeScale;
+    float breathe = 0.8f + 0.2f
+        * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    drawSprite(canvas, fogSprite, particle.x, particle.y,
+        w, w * 0.16f, particle.color, particle.alpha * breathe);
+  }
+
+  /** Occasional subtle lightning glow: hashed flash schedule, capped alpha. */
+  private void drawLightningGlow(Canvas canvas) {
+    float period = 7f; // a flash window every ~7s of effect time
+    float slot = effectTimeSeconds / period;
+    int slotIndex = (int) Math.floor(slot);
+    float inSlot = (slot - slotIndex) * period;
+    // Deterministic hash: only some slots flash, at a hashed offset.
+    int hash = (slotIndex * 2654435761L == 0) ? 1 : (int) (slotIndex * 2654435761L >>> 16);
+    if ((hash & 3) == 0) return; // ~1 in 4 slots stays dark
+    float offset = ((hash >>> 4) % 100) / 100f * (period - 0.6f);
+    float t = inSlot - offset;
+    if (t < 0f || t > 0.55f) return;
+    // Double-flash envelope: sharp first pulse, weaker echo.
+    float env = (float) Math.exp(-t * 22f) + 0.55f * (float) Math.exp(-Math.abs(t - 0.18f) * 26f);
+    paint.setColor(0xFFDCE8FF);
+    paint.setAlpha(clampAlpha(16f * env));
+    canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+    // Distant flash glow near the top, not a full-screen strobe.
+    drawSprite(canvas, softDotSprite, getWidth() * 0.7f, -getHeight() * 0.06f,
+        getWidth() * 1.2f, getHeight() * 0.45f, 0xFF96AFDC, 26f * env);
+  }
+
+  /** Faint rainbow arc anchored top-right: three soft passes, no hard bands. */
+  private void drawRainbowArc(Canvas canvas) {
+    float w = getWidth();
+    float h = getHeight();
+    float cx = w * 0.95f;
+    float cy = h * 0.66f;
+    float baseR = Math.max(w, h) * 0.74f;
+    float band = 9f * density;
+    float[][] passes = {{3f, 7f}, {2f, 10f}, {1f, 16f}};
+    for (float[] pass : passes) {
+      strokePaint.setStrokeWidth(band * pass[0]);
+      for (int i = 0; i < RAINBOW_COLORS.length; i++) {
+        float r = baseR - i * band;
+        scratchRect.set(cx - r, cy - r, cx + r, cy + r);
+        strokePaint.setColor(RAINBOW_COLORS[i]);
+        strokePaint.setAlpha((int) pass[1]);
+        canvas.drawArc(scratchRect, 180f, 95f, false, strokePaint);
+      }
+    }
+  }
+
+  private void drawRainbowMote(Canvas canvas, Particle particle, float sizeScale) {
+    float twinkle = 0.5f + 0.5f
+        * (float) Math.sin(effectTimeSeconds * particle.aux + particle.phase);
+    float r = particle.size * sizeScale * (0.8f + 0.4f * twinkle);
+    drawSprite(canvas, softDotSprite, particle.x, particle.y,
+        r * 5f, r * 5f, particle.color, particle.alpha * 0.33f * twinkle);
+    drawSprite(canvas, softDotSprite, particle.x, particle.y,
+        r * 1.7f, r * 1.7f, particle.color, particle.alpha * (0.35f + 0.65f * twinkle));
+  }
+
   private Particle newParticle(int width, int height, boolean anywhere) {
     Particle particle =
         particlePool.isEmpty() ? new Particle() : particlePool.remove(particlePool.size() - 1);
@@ -921,7 +1175,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
     particle.driftRatio = 0f;
     particle.strokeWidth = 1f;
 
-    switch (settings.effect) {
+    switch (settings.effectiveEffect()) {
       case EffectSettings.EFFECT_SNOW:
         particle.size = (1.2f + random.nextFloat() * 3.2f) * density;
         if (random.nextFloat() < 0.12f) {
@@ -954,7 +1208,7 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         particle.alpha = 42 + random.nextInt(80);
         particle.color = RAIN_COLORS[random.nextInt(RAIN_COLORS.length)];
         particle.driftRatio = 0.10f + random.nextFloat() * 0.12f;
-        particle.strokeWidth = 0.7f + random.nextFloat() * 0.8f;
+        particle.strokeWidth = 0.55f + random.nextFloat() * 0.55f;
         particle.x = -50 * density + random.nextFloat() * (Math.max(1, width) + 100 * density);
         if (!anywhere) particle.y = -random.nextFloat() * 40 * density;
         break;
@@ -1069,6 +1323,80 @@ public final class SakuraView extends View implements Choreographer.FrameCallbac
         particle.aux = 0.7f + random.nextFloat() * 2.1f;
         particle.alpha = 140 + random.nextInt(115);
         particle.color = STARFIELD_COLORS[random.nextInt(STARFIELD_COLORS.length)];
+        break;
+      case EffectSettings.EFFECT_SUN:
+        particle.variant = 0;
+        particle.size = (1.6f + random.nextFloat() * 2.6f) * density;
+        particle.fallSpeed = (10f + random.nextFloat() * 18f) * density;
+        particle.sway = (8f + random.nextFloat() * 14f) * density;
+        particle.swaySpeed = 0.4f + random.nextFloat() * 0.6f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 0.8f + random.nextFloat() * 1.2f;
+        particle.strokeWidth = 1.4f + random.nextFloat() * 2.2f;
+        particle.alpha = 36 + random.nextInt(85);
+        particle.color = SUN_COLORS[random.nextInt(SUN_COLORS.length)];
+        break;
+      case EffectSettings.EFFECT_WIND_LEAVES:
+        particle.size = (6f + random.nextFloat() * 6f) * density;
+        particle.fallSpeed = (150f + random.nextFloat() * 170f) * density;
+        particle.driftRatio = 0.65f + random.nextFloat() * 0.7f;
+        particle.sway = (16f + random.nextFloat() * 26f) * density;
+        particle.swaySpeed = 1.2f + random.nextFloat() * 1.6f;
+        particle.rotationSpeed = -260f + random.nextFloat() * 520f;
+        particle.aux = 2.4f + random.nextFloat() * 2.6f;
+        particle.alpha = 110 + random.nextInt(76);
+        particle.color = LEAF_COLORS[random.nextInt(LEAF_COLORS.length)];
+        if (!anywhere) {
+          particle.x = -60 * density + random.nextFloat() * (Math.max(1, width) + 120 * density);
+          particle.y = random.nextFloat() * Math.max(1, getHeight());
+        }
+        break;
+      case EffectSettings.EFFECT_CLOUD:
+        particle.size = (95f + random.nextFloat() * 70f) * density;
+        particle.fallSpeed = (4f + random.nextFloat() * 5f) * density;
+        particle.driftRatio = 0.7f + random.nextFloat() * 0.6f;
+        particle.sway = (2f + random.nextFloat() * 4f) * density;
+        particle.swaySpeed = 0.1f + random.nextFloat() * 0.18f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 0.15f + random.nextFloat() * 0.25f;
+        particle.alpha = 19 + random.nextInt(16);
+        particle.color = CLOUD_COLORS[random.nextInt(CLOUD_COLORS.length)];
+        if (!anywhere) particle.y = random.nextFloat() * Math.max(1, getHeight());
+        break;
+      case EffectSettings.EFFECT_THUNDER:
+        particle.size = (12f + random.nextFloat() * 18f) * density;
+        particle.fallSpeed = (580f + random.nextFloat() * 440f) * density;
+        particle.sway = 0f;
+        particle.swaySpeed = 0f;
+        particle.rotationSpeed = 0f;
+        particle.alpha = 28 + random.nextInt(61);
+        particle.color = RAIN_COLORS[random.nextInt(RAIN_COLORS.length)];
+        particle.driftRatio = 0.12f + random.nextFloat() * 0.14f;
+        particle.strokeWidth = 0.7f + random.nextFloat() * 0.8f;
+        particle.x = -50 * density + random.nextFloat() * (Math.max(1, width) + 100 * density);
+        if (!anywhere) particle.y = -random.nextFloat() * 40 * density;
+        break;
+      case EffectSettings.EFFECT_FOG:
+        particle.size = (260f + random.nextFloat() * 150f) * density;
+        particle.fallSpeed = (2.5f + random.nextFloat() * 3.5f) * density;
+        particle.driftRatio = 0.6f + random.nextFloat() * 0.7f;
+        particle.sway = (1.5f + random.nextFloat() * 3f) * density;
+        particle.swaySpeed = 0.07f + random.nextFloat() * 0.12f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 0.1f + random.nextFloat() * 0.18f;
+        particle.alpha = 14 + random.nextInt(13);
+        particle.color = FOG_COLORS[random.nextInt(FOG_COLORS.length)];
+        if (!anywhere) particle.y = random.nextFloat() * Math.max(1, getHeight());
+        break;
+      case EffectSettings.EFFECT_RAINBOW:
+        particle.size = (1.5f + random.nextFloat() * 2.4f) * density;
+        particle.fallSpeed = (8f + random.nextFloat() * 16f) * density;
+        particle.sway = (8f + random.nextFloat() * 14f) * density;
+        particle.swaySpeed = 0.4f + random.nextFloat() * 0.7f;
+        particle.rotationSpeed = 0f;
+        particle.aux = 1.0f + random.nextFloat() * 1.6f;
+        particle.alpha = 30 + random.nextInt(71);
+        particle.color = RAINBOW_COLORS[random.nextInt(RAINBOW_COLORS.length)];
         break;
       case EffectSettings.EFFECT_SAKURA:
       default:

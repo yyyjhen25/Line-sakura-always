@@ -1,7 +1,12 @@
 package tw.yuzhen.sakuraalways;
 
 import android.app.Activity;
+import android.Manifest;
 import android.app.AlertDialog;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -52,7 +57,8 @@ public final class MainActivity extends Activity {
   // the stored/broadcast value is that string, via EffectSettings.effectForId.
   static final String[] EFFECT_LABELS = {
       "櫻花", "雪花", "楓葉", "雨絲", "關閉",
-      "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片", "流星", "星空"
+      "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片", "流星", "星空",
+      "晴天太陽", "刮風落葉", "陰天雲絮", "雷雨微光", "霧氣", "彩虹光點"
   };
   static final String[] EFFECT_VALUES = EffectSettings.EFFECT_VALUES;
   /** Per-effect icon tint for picker tiles (sakura theme; readable in dark). */
@@ -61,7 +67,9 @@ public final class MainActivity extends Activity {
       Color.rgb(96, 150, 190), Color.rgb(140, 140, 150),
       Color.rgb(230, 72, 110), Color.rgb(232, 172, 44), Color.rgb(84, 178, 205),
       Color.rgb(168, 190, 60), Color.rgb(222, 178, 52), Color.rgb(150, 104, 220),
-      Color.rgb(120, 180, 255), Color.rgb(255, 214, 110)
+      Color.rgb(120, 180, 255), Color.rgb(255, 214, 110),
+      Color.rgb(245, 176, 65), Color.rgb(124, 179, 66), Color.rgb(144, 164, 184),
+      Color.rgb(92, 107, 192), Color.rgb(176, 190, 197), Color.rgb(240, 98, 146)
   };
 
   static int effectIdFor(String value) {
@@ -176,6 +184,27 @@ public final class MainActivity extends Activity {
   private int pageEffectsMask;
   private final Switch[] pageSwitches = new Switch[EffectSettings.PAGE_COUNT];
   private boolean showUnreadFolder;
+  // 1.6.5 weather link state (mirrors EffectSettings weather fields).
+  private boolean weatherLinkEnabled;
+  private boolean weatherFollowLocation;
+  private String weatherCity = "宜蘭市";
+  private int weatherCode = -1;
+  private boolean weatherIsDay = true;
+  private float weatherPrecipMm;
+  private String weatherEffect;
+  private int weatherDensityPercent = 100;
+  private int weatherSpeedPercent = 100;
+  private long weatherFetchedAt;
+  private String weatherLabel = "";
+  private int weatherWindDirDeg = -1;
+  private double weatherLatRounded = Double.NaN;
+  private double weatherLonRounded = Double.NaN;
+  private boolean weatherFetching;
+  private String weatherStatusNote = "";
+  private Switch weatherSwitch;
+  private TextView weatherStatusView;
+  private TextView weatherCitySummary;
+  private TextView weatherModeSummary;
   private Switch unreadFolderSwitch;
   private Switch categoriesSwitch;
   private Switch nativeMergeSwitch;
@@ -186,6 +215,9 @@ public final class MainActivity extends Activity {
   private boolean folderSwitchAnim;
   private boolean bottomNavBounce;
   private boolean swipeBack;
+  // 1.6.10 elastic bubbles + Liquid Glass (default off).
+  private boolean elasticBubbles;
+  private boolean liquidGlass;
   private SeekBar animSpeedSeek;
   private SeekBar stickerSpeedSeek;
   private TextView animSpeedValue;
@@ -193,7 +225,8 @@ public final class MainActivity extends Activity {
   private Switch folderSwitchSwitch;
   private Switch bottomNavSwitch;
   private Switch swipeBackSwitch;
-  private final List<TextView> transitionChecks = new ArrayList<>();
+  private Switch elasticBubblesSwitch;
+  private Switch liquidGlassSwitch;
   private UiKit.Segmented messageSegmented;
   private FrameLayout animPreviewFrame;
   private TextView animPreviewCard;
@@ -241,6 +274,9 @@ public final class MainActivity extends Activity {
   private EditText chatSearch;
   private TextView syncStatus;
   private TextView probeResultView;
+  // 1.6.9 hook health lights (diagnostics page top card).
+  private LinearLayout healthRows;
+  private TextView healthSummaryView;
 
   private final List<SakuraView> previews = new ArrayList<>();
   private final List<View> effectTiles = new ArrayList<>();
@@ -307,6 +343,25 @@ public final class MainActivity extends Activity {
     folderSwitchAnim = saved.folderSwitchAnim;
     bottomNavBounce = saved.bottomNavBounce;
     swipeBack = saved.swipeBack;
+    elasticBubbles = saved.elasticBubblesEnabled;
+    liquidGlass = saved.liquidGlassEnabled;
+    weatherLinkEnabled = saved.weatherLinkEnabled;
+    weatherCity = saved.weatherCity;
+    weatherCode = saved.weatherCode;
+    weatherIsDay = saved.weatherIsDay;
+    weatherPrecipMm = saved.weatherPrecipMm;
+    weatherEffect = saved.weatherEffect;
+    weatherDensityPercent = saved.weatherDensityPercent;
+    weatherSpeedPercent = saved.weatherSpeedPercent;
+    weatherFetchedAt = saved.weatherFetchedAt;
+    weatherLabel = saved.weatherLabel;
+    weatherWindDirDeg = saved.weatherWindDirDeg;
+    android.content.SharedPreferences weatherPrefs =
+        getSharedPreferences(EffectSettings.PREFS_NAME, MODE_PRIVATE);
+    weatherFollowLocation = weatherPrefs.getBoolean(
+        EffectSettings.KEY_WEATHER_FOLLOW_LOCATION, false);
+    weatherLatRounded = weatherPrefs.getFloat(EffectSettings.KEY_WEATHER_LAT, Float.NaN);
+    weatherLonRounded = weatherPrefs.getFloat(EffectSettings.KEY_WEATHER_LON, Float.NaN);
     loadTuningFrom(saved);
     floatingGlass = getSharedPreferences("sakura_ui", MODE_PRIVATE)
         .getBoolean("floating_glass", false);
@@ -426,7 +481,7 @@ public final class MainActivity extends Activity {
   }
 
   private EffectSettings currentSettings() {
-    return new EffectSettings(effect, sizePercent, speedPercent, densityPercent,
+    EffectSettings settings = new EffectSettings(effect, sizePercent, speedPercent, densityPercent,
         categoriesEnabled, nativeMergeEnabled, null,
         animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
         folderSwitchAnim, bottomNavBounce, swipeBack,
@@ -443,6 +498,20 @@ public final class MainActivity extends Activity {
         particleSwayPercent, particleSpinPercent, particleWindPercent,
         scrollSmoothPercent, scrollFrictionPercent, scrollOverscrollPercent,
         scrollFrameGuard, clickZoomStartPercent, clickZoomDimPercent);
+    settings.weatherLinkEnabled = weatherLinkEnabled;
+    settings.weatherCity = weatherCity;
+    settings.weatherCode = weatherCode;
+    settings.weatherIsDay = weatherIsDay;
+    settings.weatherPrecipMm = weatherPrecipMm;
+    settings.weatherEffect = weatherEffect;
+    settings.weatherDensityPercent = weatherDensityPercent;
+    settings.weatherSpeedPercent = weatherSpeedPercent;
+    settings.weatherFetchedAt = weatherFetchedAt;
+    settings.weatherLabel = weatherLabel;
+    settings.weatherWindDirDeg = weatherWindDirDeg;
+    settings.elasticBubblesEnabled = elasticBubbles;
+    settings.liquidGlassEnabled = liquidGlass;
+    return settings;
   }
 
   @Override
@@ -576,7 +645,7 @@ public final class MainActivity extends Activity {
     refreshSummaries();
   }
 
-  /** Page swap; click-zoom expands from the last tap, others spring-settle. */
+  /** Page swap with a spring settle (settings app internal). */
   private void swapContent(View page, boolean animate, int direction) {
     if (page.getParent() instanceof ViewGroup) {
       ((ViewGroup) page.getParent()).removeView(page);
@@ -591,35 +660,6 @@ public final class MainActivity extends Activity {
       page.setTranslationY(0f);
       page.setScaleX(1f);
       page.setScaleY(1f);
-      return;
-    }
-    if (EffectSettings.TRANSITION_CLICK_ZOOM.equals(
-            EffectSettings.normalizeTransition(transitionStyle))
-        && animSpeedPercent > 0) {
-      // Expand from where the finger tapped (row/icon), like the launcher
-      // morph in the user's video; pivot stays at the tap so returning to
-      // this page later shrinks back toward the same spot.
-      int w = contentHost.getWidth() > 0 ? contentHost.getWidth()
-          : getResources().getDisplayMetrics().widthPixels;
-      int h = contentHost.getHeight() > 0 ? contentHost.getHeight()
-          : getResources().getDisplayMetrics().heightPixels;
-      page.setPivotX(w * tapOriginX);
-      page.setPivotY(h * tapOriginY);
-      float start = clickZoomStartPercent / 100f;
-      page.setAlpha(0f);
-      page.setTranslationX(0f);
-      page.setTranslationY(0f);
-      page.setScaleX(start);
-      page.setScaleY(start);
-      page.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-      long duration = Math.max(120, Math.min(900,
-          Math.round(transitionDurationMs * 100.0 / Math.max(1, animSpeedPercent))));
-      page.animate().alpha(1f).scaleX(1f).scaleY(1f)
-          .setDuration(duration)
-          .setInterpolator(Motion.snappy())
-          .withEndAction(() -> page.setLayerType(View.LAYER_TYPE_NONE, null))
-          .start();
-      Motion.staggerIn(page, dp(14));
       return;
     }
     page.setAlpha(0f);
@@ -1294,7 +1334,7 @@ public final class MainActivity extends Activity {
       {"飄落效果", "櫻花 雪花 楓葉 雨 愛心 星星 泡泡 螢火蟲 銀杏 紙片 大小 速度 密度 頁面 季節", "tab1"},
       {"聊天室分類", "分類 家人 工作 朋友 重要 未讀 原生 群組 指派", "tab2"},
       {"效能儀表板", "效能 電池 記憶體 卡頓 Root 耗電 溫度", "tab3"},
-      {"動畫設定", "動畫 iOS 轉場 立方體 翻頁 門開 堆疊 流星 右滑返回 速度 貼圖 彈跳", "detail0"},
+      {"動畫設定", "動畫 iOS 滑入 轉場 右滑返回 速度 貼圖 彈跳 健康燈", "detail0"},
       {"外觀", "外觀 Material You 取色 accent 顏色 主題 玻璃 AMOLED 純黑 流星 星空", "detail1"},
       {"探測與診斷", "診斷 效能報告 守護 重啟 LINE 崩潰 手機報告", "detail2"},
       {"使用說明", "說明 NPatch 安裝 更新 keystore", "detail3"},
@@ -1813,6 +1853,7 @@ public final class MainActivity extends Activity {
     pickerCard.addView(pickerSub);
     pickerCard.addView(buildEffectPicker());
     root.addView(pickerCard);
+    root.addView(buildWeatherCard());
     root.addView(buildPresetCard());
 
     LinearLayout sliderCard = card();
@@ -1866,6 +1907,275 @@ public final class MainActivity extends Activity {
       EffectSettings.EFFECT_MAPLE, EffectSettings.EFFECT_SNOW};
   private static final int[][] PRESET_VALUES = {
       {110, 70, 130}, {90, 60, 80}, {110, 80, 110}, {90, 60, 150}};
+
+
+  // ---- 1.6.5 天氣連動 ---------------------------------------------------------
+  // Settings app fetches Open-Meteo (no key); LINE only receives the mapped
+  // effect. Location: preset city, or coarse device location rounded to
+  // 0.1 degree (~11km) before any request; precise coords never stored/logged.
+
+  private View buildWeatherCard() {
+    LinearLayout card = card();
+    card.addView(text("天氣連動", 13, theme.section, false));
+    weatherSwitch = new Switch(this);
+    card.addView(switchRow(weatherSwitch, "依天氣自動換效果",
+        "晴天太陽、雨天雨絲、刮風落葉、夜晚星空。開啟時只把城市或粗略定位"
+            + "（四捨五入約 11 公里）送到 Open-Meteo 查天氣，不儲存精確位置。",
+        weatherLinkEnabled, checked -> {
+          weatherLinkEnabled = checked;
+          applySettings(true);
+          refreshWeatherUi();
+          if (checked) refreshWeather(true);
+        }));
+    card.addView(divider(0));
+    weatherModeSummary = new TextView(this);
+    card.addView(menuRow(UiKit.ICON_SPARKLE, colorAccent, "位置方式",
+        weatherModeSummary, view -> showWeatherModePicker()));
+    card.addView(divider(0));
+    weatherCitySummary = new TextView(this);
+    card.addView(menuRow(UiKit.ICON_HOME, colorAccent, "城市",
+        weatherCitySummary, view -> showWeatherCityPicker()));
+    weatherStatusView = text("", UiKit.TEXT_LABEL, colorMuted, false);
+    weatherStatusView.setPadding(0, dp(8), 0, dp(2));
+    weatherStatusView.setLineSpacing(0, 1.3f);
+    weatherStatusView.setOnClickListener(view -> {
+      if (weatherLinkEnabled) refreshWeather(true);
+    });
+    card.addView(weatherStatusView);
+    refreshWeatherUi();
+    return card;
+  }
+
+  private void showWeatherModePicker() {
+    String[] modes = {"跟隨定位（粗略）", "自行設定城市"};
+    new AlertDialog.Builder(this)
+        .setTitle("位置方式")
+        .setSingleChoiceItems(modes, weatherFollowLocation ? 0 : 1, (dialog, which) -> {
+          dialog.dismiss();
+          weatherFollowLocation = which == 0;
+          getSharedPreferences(EffectSettings.PREFS_NAME, MODE_PRIVATE).edit()
+              .putBoolean(EffectSettings.KEY_WEATHER_FOLLOW_LOCATION,
+                  weatherFollowLocation)
+              .apply();
+          refreshWeatherUi();
+          if (weatherFollowLocation) {
+            ensureLocationPermission();
+          }
+          if (weatherLinkEnabled) refreshWeather(true);
+        })
+        .setNegativeButton("取消", null)
+        .show();
+  }
+
+  private void showWeatherCityPicker() {
+    new AlertDialog.Builder(this)
+        .setTitle("選擇城市")
+        .setSingleChoiceItems(WeatherLink.CITY_NAMES,
+            WeatherLink.cityIndex(weatherCity), (dialog, which) -> {
+              dialog.dismiss();
+              weatherCity = WeatherLink.CITY_NAMES[which];
+              weatherFollowLocation = false;
+              getSharedPreferences(EffectSettings.PREFS_NAME, MODE_PRIVATE).edit()
+                  .putBoolean(EffectSettings.KEY_WEATHER_FOLLOW_LOCATION, false)
+                  .apply();
+              applySettings(true);
+              refreshWeatherUi();
+              if (weatherLinkEnabled) refreshWeather(true);
+            })
+        .setNegativeButton("取消", null)
+        .show();
+  }
+
+  private boolean hasCoarseLocation() {
+    return checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+        == PackageManager.PERMISSION_GRANTED;
+  }
+
+  private void ensureLocationPermission() {
+    if (!hasCoarseLocation()) {
+      requestPermissions(
+          new String[] {Manifest.permission.ACCESS_COARSE_LOCATION}, 1650);
+    }
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions,
+      int[] grantResults) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    if (requestCode != 1650) return;
+    boolean granted = grantResults.length > 0
+        && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+    if (!granted) {
+      // Denied: stay on manual city, never block the feature.
+      weatherFollowLocation = false;
+      getSharedPreferences(EffectSettings.PREFS_NAME, MODE_PRIVATE).edit()
+          .putBoolean(EffectSettings.KEY_WEATHER_FOLLOW_LOCATION, false).apply();
+      weatherStatusNote = "未授權定位，改用手動城市";
+      refreshWeatherUi();
+    }
+    if (weatherLinkEnabled) refreshWeather(true);
+  }
+
+  private String weatherLocationLabel() {
+    if (!weatherFollowLocation) return weatherCity;
+    return Double.isNaN(weatherLatRounded) ? "定位中" : "已定位（粗略）";
+  }
+
+  private void refreshWeatherUi() {
+    if (weatherModeSummary != null) {
+      weatherModeSummary.setText(weatherFollowLocation
+          ? "跟隨定位（粗略，約 11 公里）" : "自行設定城市");
+    }
+    if (weatherCitySummary != null) {
+      weatherCitySummary.setText(weatherFollowLocation
+          ? weatherLocationLabel() + "・點此改手動城市" : weatherCity);
+    }
+    if (weatherStatusView == null) return;
+    if (!weatherLinkEnabled) {
+      weatherStatusView.setText("關閉中，效果依上方手動選擇。");
+      return;
+    }
+    if (weatherFetching) {
+      weatherStatusView.setText(weatherLocationLabel() + "・更新天氣中…");
+      return;
+    }
+    if (weatherFetchedAt <= 0 || weatherEffect == null) {
+      weatherStatusView.setText(weatherLocationLabel()
+          + "・尚無天氣資料，點此立即更新；無資料時用手動效果。"
+          + (weatherStatusNote.isEmpty() ? "" : "（" + weatherStatusNote + "）"));
+      return;
+    }
+    long ageMin = Math.max(0, (System.currentTimeMillis() - weatherFetchedAt) / 60000L);
+    String time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN)
+        .format(new java.util.Date(weatherFetchedAt));
+    boolean stale = System.currentTimeMillis() - weatherFetchedAt
+        > EffectSettings.WEATHER_MAX_AGE_MS;
+    weatherStatusView.setText(weatherLocationLabel() + "・" + weatherLabel
+        + " → " + WeatherLink.effectName(weatherEffect)
+        + "（密度 " + weatherDensityPercent + "%・速度 " + weatherSpeedPercent + "%）"
+        + "\n更新於 " + time + "（" + ageMin + " 分鐘前）"
+        + (stale ? "・資料過舊，已退回手動效果，點此更新" : "・點此立即更新")
+        + (weatherStatusNote.isEmpty() ? "" : "\n" + weatherStatusNote));
+  }
+
+  /** Fetch when cache is older than 30min (or forced). Settings app only. */
+  private void refreshWeather(boolean force) {
+    if (!weatherLinkEnabled || weatherFetching) return;
+    long age = System.currentTimeMillis() - weatherFetchedAt;
+    if (!force && weatherFetchedAt > 0 && age < 30L * 60 * 1000) return;
+    weatherFetching = true;
+    refreshWeatherUi();
+    if (weatherFollowLocation && hasCoarseLocation()) {
+      requestCoarseLocationThenFetch();
+    } else {
+      fetchWeatherAsync(WeatherLink.cityIndex(weatherCity), Double.NaN, Double.NaN);
+    }
+  }
+
+  private void requestCoarseLocationThenFetch() {
+    try {
+      LocationManager manager = (LocationManager) getSystemService(LOCATION_SERVICE);
+      Location last = null;
+      if (manager != null) {
+        for (String provider : new String[] {
+            LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER}) {
+          try {
+            Location candidate = manager.getLastKnownLocation(provider);
+            if (candidate != null && (last == null
+                || candidate.getTime() > last.getTime())) {
+              last = candidate;
+            }
+          } catch (Throwable ignored) {}
+        }
+      }
+      long lastAge = last == null ? Long.MAX_VALUE
+          : System.currentTimeMillis() - last.getTime();
+      if (last != null && lastAge < 30L * 60 * 1000) {
+        onCoarseLocation(last);
+        return;
+      }
+      if (manager == null) {
+        fetchWeatherAsync(WeatherLink.cityIndex(weatherCity), Double.NaN, Double.NaN);
+        return;
+      }
+      // One coarse fix, then stop listening; precise value is rounded and dropped.
+      LocationListener listener = new LocationListener() {
+        @Override public void onLocationChanged(Location location) {
+          try { manager.removeUpdates(this); } catch (Throwable ignored) {}
+          onCoarseLocation(location);
+        }
+        @Override public void onProviderDisabled(String provider) {}
+        @Override public void onProviderEnabled(String provider) {}
+        @Override public void onStatusChanged(String p, int st, Bundle e) {}
+      };
+      String provider = manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+          ? LocationManager.NETWORK_PROVIDER : LocationManager.GPS_PROVIDER;
+      manager.requestLocationUpdates(provider, 0L, 0f, listener, getMainLooper());
+      // Fall back to manual city if no fix arrives promptly.
+      new android.os.Handler(getMainLooper()).postDelayed(() -> {
+        if (weatherFetching) {
+          try { manager.removeUpdates(listener); } catch (Throwable ignored) {}
+          weatherStatusNote = "定位逾時，暫用" + weatherCity;
+          fetchWeatherAsync(WeatherLink.cityIndex(weatherCity), Double.NaN, Double.NaN);
+        }
+      }, 8000L);
+    } catch (Throwable ignored) {
+      fetchWeatherAsync(WeatherLink.cityIndex(weatherCity), Double.NaN, Double.NaN);
+    }
+  }
+
+  private void onCoarseLocation(Location location) {
+    // Round to 0.1 degree (~11km) immediately; only the rounded value is kept.
+    double lat = Math.round(location.getLatitude() * 10.0) / 10.0;
+    double lon = Math.round(location.getLongitude() * 10.0) / 10.0;
+    boolean moved = Double.isNaN(weatherLatRounded)
+        || Math.abs(lat - weatherLatRounded) >= 0.1
+        || Math.abs(lon - weatherLonRounded) >= 0.1;
+    weatherLatRounded = lat;
+    weatherLonRounded = lon;
+    getSharedPreferences(EffectSettings.PREFS_NAME, MODE_PRIVATE).edit()
+        .putFloat(EffectSettings.KEY_WEATHER_LAT, (float) lat)
+        .putFloat(EffectSettings.KEY_WEATHER_LON, (float) lon)
+        .apply();
+    if (!moved && weatherFetchedAt > 0
+        && System.currentTimeMillis() - weatherFetchedAt < 30L * 60 * 1000) {
+      weatherFetching = false;
+      refreshWeatherUi();
+      return;
+    }
+    fetchWeatherAsync(-1, lat, lon);
+  }
+
+  private void fetchWeatherAsync(int cityIndex, double lat, double lon) {
+    new Thread(() -> {
+      WeatherLink.Observation obs = cityIndex >= 0
+          ? WeatherLink.fetch(cityIndex)
+          : WeatherLink.fetchCoords(lat, lon);
+      runOnUiThread(() -> {
+        weatherFetching = false;
+        if (obs == null) {
+          weatherStatusNote = "天氣更新失敗（離線或服務無回應），沿用上次資料";
+          refreshWeatherUi();
+          return;
+        }
+        WeatherLink.Mapping mapping = WeatherLink.map(
+            obs.code, obs.isDay, obs.precipMm, obs.windKmh, obs.gustKmh);
+        weatherCode = obs.code;
+        weatherIsDay = obs.isDay;
+        weatherPrecipMm = obs.precipMm;
+        weatherEffect = mapping.effect;
+        weatherDensityPercent = mapping.densityPercent;
+        weatherSpeedPercent = mapping.speedPercent;
+        weatherFetchedAt = obs.fetchedAt;
+        weatherLabel = mapping.label;
+        weatherWindDirDeg = obs.windDirDeg;
+        weatherStatusNote = "";
+        applySettings(true);
+        refreshWeatherUi();
+      });
+    }, "sakura-weather").start();
+  }
 
   private View buildPresetCard() {
     LinearLayout card = card();
@@ -2027,10 +2337,13 @@ public final class MainActivity extends Activity {
           selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
     }
     refreshPresetTiles();
+    EffectSettings effective = currentSettings();
     for (TextView chip : effectHeroChips) {
       chip.setText(EffectSettings.EFFECT_OFF.equals(effect)
           ? "目前關閉"
-          : "目前：" + EFFECT_LABELS[selectedId]);
+          : effective.weatherFresh()
+              ? "天氣：" + WeatherLink.effectName(effective.effectiveEffect())
+              : "目前：" + EFFECT_LABELS[selectedId]);
     }
   }
 
@@ -2140,7 +2453,7 @@ public final class MainActivity extends Activity {
     showUnreadFolder = true;
     if (unreadFolderSwitch != null) unreadFolderSwitch.setChecked(true);
     loadTuningFrom(EffectSettings.defaults());
-    applyAnimationPreset(100, EffectSettings.TRANSITION_DEFAULT,
+    applyAnimationPreset(100, EffectSettings.TRANSITION_IOS_PUSH,
         EffectSettings.MESSAGE_DEFAULT, 100, false, false, false, false);
     refreshTuningUi();
     refreshEffectTiles();
@@ -2150,6 +2463,12 @@ public final class MainActivity extends Activity {
 
   private String effectSummaryText() {
     if (EffectSettings.EFFECT_OFF.equals(effect)) return "目前關閉";
+    if (weatherLinkEnabled && weatherEffect != null && weatherFetchedAt > 0
+        && System.currentTimeMillis() - weatherFetchedAt
+            <= EffectSettings.WEATHER_MAX_AGE_MS) {
+      return "天氣連動・" + weatherLocationLabel() + weatherLabel + " → "
+          + WeatherLink.effectName(weatherEffect);
+    }
     return EFFECT_LABELS[effectIdFor(effect)]
         + "・大小 " + sizePercent + "%・速度 " + speedPercent
         + "%・密度 " + densityPercent + "%・飄落頁面 "
@@ -3135,6 +3454,11 @@ public final class MainActivity extends Activity {
     settings.put(EffectSettings.KEY_PERF_GUARD, perfGuardEnabled);
     settings.put(EffectSettings.KEY_ACCENT_COLOR, accentColor);
     settings.put(EffectSettings.KEY_AMOLED, amoled);
+    settings.put(EffectSettings.KEY_ELASTIC_BUBBLES, elasticBubbles);
+    settings.put(EffectSettings.KEY_LIQUID_GLASS, liquidGlass);
+    settings.put(EffectSettings.KEY_WEATHER_LINK, weatherLinkEnabled);
+    settings.put(EffectSettings.KEY_WEATHER_CITY, weatherCity);
+    settings.put(EffectSettings.KEY_WEATHER_FOLLOW_LOCATION, weatherFollowLocation);
     settings.put(EffectSettings.KEY_SPRING_STIFFNESS, springStiffness);
     settings.put(EffectSettings.KEY_SPRING_DAMPING, springDampingPercent);
     settings.put(EffectSettings.KEY_TRANSITION_MS, transitionDurationMs);
@@ -3368,6 +3692,17 @@ public final class MainActivity extends Activity {
           backupBool(settingsJson, EffectSettings.KEY_SCROLL_FRAME_GUARD, scrollFrameGuard),
           backupInt(settingsJson, EffectSettings.KEY_CLICK_ZOOM_START, clickZoomStartPercent),
           backupInt(settingsJson, EffectSettings.KEY_CLICK_ZOOM_DIM, clickZoomDimPercent));
+      data.settings.elasticBubblesEnabled = backupBool(
+          settingsJson, EffectSettings.KEY_ELASTIC_BUBBLES, elasticBubbles);
+      data.settings.liquidGlassEnabled = backupBool(
+          settingsJson, EffectSettings.KEY_LIQUID_GLASS, liquidGlass);
+      data.settings.weatherLinkEnabled = backupBool(
+          settingsJson, EffectSettings.KEY_WEATHER_LINK, weatherLinkEnabled);
+      String city = backupString(settingsJson, EffectSettings.KEY_WEATHER_CITY, weatherCity);
+      data.settings.weatherCity = WeatherLink.CITY_NAMES[WeatherLink.cityIndex(city)];
+      data.settings.weatherLabel = backupBool(
+          settingsJson, EffectSettings.KEY_WEATHER_FOLLOW_LOCATION, false)
+          ? "follow" : "";
     }
     if (categoriesJson != null) {
       data.categories = Categories.parseConfig(categoriesJson.toString());
@@ -3435,6 +3770,19 @@ public final class MainActivity extends Activity {
       accentColor = s.accentColor;
       perfDiagEnabled = s.perfDiagEnabled;
       perfGuardEnabled = s.perfGuardEnabled;
+      elasticBubbles = s.elasticBubblesEnabled;
+      liquidGlass = s.liquidGlassEnabled;
+      if (elasticBubblesSwitch != null) elasticBubblesSwitch.setChecked(elasticBubbles);
+      if (liquidGlassSwitch != null) liquidGlassSwitch.setChecked(liquidGlass);
+      weatherLinkEnabled = s.weatherLinkEnabled;
+      weatherCity = s.weatherCity;
+      weatherFollowLocation = "follow".equals(s.weatherLabel);
+      weatherLabel = "";
+      if (weatherSwitch != null) weatherSwitch.setChecked(weatherLinkEnabled);
+      getSharedPreferences(EffectSettings.PREFS_NAME, MODE_PRIVATE).edit()
+          .putBoolean(EffectSettings.KEY_WEATHER_FOLLOW_LOCATION,
+              weatherFollowLocation).apply();
+      refreshWeatherUi();
       loadTuningFrom(s);
       applyAnimationPreset(s.animSpeedPercent, s.transitionStyle, s.messageAnim,
           s.stickerSpeedPercent, s.folderSwitchAnim, s.bottomNavBounce, s.swipeBack, false);
@@ -3669,8 +4017,7 @@ public final class MainActivity extends Activity {
 
   // ---- detail: 動畫設定 -----------------------------------------------------------
 
-  // 1.5.0 transition list (values/names/descs live in EffectSettings).
-  private static final String[] TRANSITION_VALUES = EffectSettings.TRANSITION_VALUES;
+  // 1.6.9: iOS slide is the only transition; no picker list.
   private static final String[] MESSAGE_OPTIONS = {"LINE 預設", "iOS 彈跳", "關閉"};
   private static final String[] MESSAGE_VALUES = {
       EffectSettings.MESSAGE_DEFAULT, EffectSettings.MESSAGE_IOS_BOUNCE,
@@ -3700,51 +4047,34 @@ public final class MainActivity extends Activity {
     LinearLayout transitionCard = card();
     transitionCard.addView(text("畫面轉場", 13, theme.section, false));
     TextView transitionNote = text(
-        "點選即套用到 LINE 畫面轉場並在上方預覽；全域速度滑桿會縮放轉場時長。"
-            + "聊天室進出：iOS 滑入與底部彈出照樣式滑動，其他樣式在聊天室自動改用 iOS 滑入防閃爍（其他畫面照原樣式）；系統預設在聊天室也用 iOS 滑入；"
-            + "右滑返回維持自己的手勢動畫。",
+        "只有 iOS 滑入：聊天室進出走系統視窗滑入，其他畫面 decor 滑入；"
+            + "右滑返回維持自己的手勢動畫（含暗幕與邊緣陰影）。"
+            + "全域速度滑桿縮放 decor 轉場時長，0% 為立即切換。",
         UiKit.TEXT_LABEL, colorMuted, false);
     transitionNote.setPadding(0, dp(3), 0, dp(6));
     transitionNote.setLineSpacing(0, 1.35f);
     transitionCard.addView(transitionNote);
-    transitionChecks.clear();
-    for (int i = 0; i < TRANSITION_VALUES.length; i++) {
-      final int index = i;
-      if (i > 0) transitionCard.addView(divider(0));
-      LinearLayout row = new LinearLayout(this);
-      row.setOrientation(LinearLayout.HORIZONTAL);
-      row.setGravity(Gravity.CENTER_VERTICAL);
-      row.setLayoutParams(new LinearLayout.LayoutParams(
-          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-      row.setMinimumHeight(dp(54));
-      row.setPadding(0, dp(9), 0, dp(9));
-      row.setBackground(new RippleDrawable(
-          ColorStateList.valueOf(colorPrimaryContainer), null,
-          UiKit.rounded(Color.WHITE, dp(UiKit.RADIUS_TILE), 0, 0)));
-      row.setClickable(true);
-      LinearLayout texts = new LinearLayout(this);
-      texts.setOrientation(LinearLayout.VERTICAL);
-      texts.setPadding(0, 0, dp(8), 0);
-      texts.addView(text(EffectSettings.TRANSITION_NAMES[i], UiKit.TEXT_BODY, colorText, false));
-      TextView desc = text(EffectSettings.TRANSITION_DESCS[i], UiKit.TEXT_LABEL, colorMuted, false);
-      desc.setPadding(0, dp(2), 0, 0);
-      texts.addView(desc);
-      row.addView(texts, new LinearLayout.LayoutParams(0,
-          LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-      TextView check = text("", 20, colorAccent, true);
-      check.setGravity(Gravity.CENTER);
-      transitionChecks.add(check);
-      row.addView(check, new LinearLayout.LayoutParams(dp(28), dp(28)));
-      row.setOnClickListener(view -> {
-        transitionStyle = TRANSITION_VALUES[index];
-        refreshTransitionChecks();
-        applySettings(true);
-        playAnimationPreview();
-      });
-      UiKit.pressable(row, 0.98f);
-      transitionCard.addView(row);
-    }
-    refreshTransitionChecks();
+    LinearLayout row = new LinearLayout(this);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    row.setGravity(Gravity.CENTER_VERTICAL);
+    row.setMinimumHeight(dp(54));
+    row.setPadding(0, dp(9), 0, dp(9));
+    row.setClickable(true);
+    LinearLayout texts = new LinearLayout(this);
+    texts.setOrientation(LinearLayout.VERTICAL);
+    texts.setPadding(0, 0, dp(8), 0);
+    texts.addView(text("iOS 滑入", UiKit.TEXT_BODY, colorText, false));
+    TextView desc = text("新畫面從右滑入，舊畫面留在原地", UiKit.TEXT_LABEL, colorMuted, false);
+    desc.setPadding(0, dp(2), 0, 0);
+    texts.addView(desc);
+    row.addView(texts, new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+    TextView check = text("✓", 20, colorAccent, true);
+    check.setGravity(Gravity.CENTER);
+    row.addView(check, new LinearLayout.LayoutParams(dp(28), dp(28)));
+    row.setOnClickListener(view -> playAnimationPreview());
+    UiKit.pressable(row, 0.98f);
+    transitionCard.addView(row);
     transitionCard.addView(sectionLabel("訊息動畫（實驗性）"));
     messageSegmented = new UiKit.Segmented(this, theme, MESSAGE_OPTIONS, UiKit.TEXT_BODY);
     messageSegmented.setSelected(indexOfValue(MESSAGE_VALUES, messageAnim), false);
@@ -3780,6 +4110,14 @@ public final class MainActivity extends Activity {
     bottomNavSwitch = new Switch(this);
     gestureCard.addView(switchRow(bottomNavSwitch, "底部導航彈跳（實驗性）", "", bottomNavBounce,
         checked -> { bottomNavBounce = checked; if (!refreshingAnimUi) applySettings(true); }));
+    gestureCard.addView(divider(0));
+    elasticBubblesSwitch = new Switch(this);
+    gestureCard.addView(switchRow(elasticBubblesSwitch, "彈性訊息氣泡（實驗性）",
+        "按壓聊天室訊息時有 spring 彈性回饋；只觀察觸控、不攔截，"
+            + "右滑返回、長按預覽、右滑回覆照常。LINE 聊天室為 Compose 繪製，"
+            + "多數情況是整頁微彈性。",
+        elasticBubbles,
+        checked -> { elasticBubbles = checked; if (!refreshingAnimUi) applySettings(true); }));
     root.addView(gestureCard);
     LinearLayout stickerCard = card();
     stickerCard.addView(text("貼圖", 13, theme.section, false));
@@ -4015,7 +4353,7 @@ public final class MainActivity extends Activity {
   private LinearLayout buildSpringCard() {
     LinearLayout card = card();
     card.addView(text("彈簧手感", 13, theme.section, false));
-    TextView note = text("套用到 LINE 右滑返回、縮放轉場、訊息與導航彈跳，"
+    TextView note = text("套用到 LINE 右滑返回、訊息與導航彈跳，"
         + "以及設定 App 的頁面、開關與分段控制。剛性越大越快，阻尼越小越彈。",
         UiKit.TEXT_LABEL, colorMuted, false);
     note.setPadding(0, dp(3), 0, 0);
@@ -4037,22 +4375,6 @@ public final class MainActivity extends Activity {
         v -> transitionDurationMs = v);
     tuningSlider(card, "parallax", "視差比例（iOS 滑入）", 0, 60, parallaxPercent, "%",
         v -> parallaxPercent = v);
-    tuningSlider(card, "depth", "轉場深度（立方體／翻頁／門開／堆疊）",
-        0, 100, transitionDepthPercent, "%", v -> transitionDepthPercent = v);
-    heroMorphSwitch = new Switch(this);
-    card.addView(switchRow(heroMorphSwitch, "Hero 形變轉場",
-        "縮放轉場與設定頁切換從較小尺寸形變放大（shared element 概念）",
-        heroMorphEnabled,
-        checked -> { heroMorphEnabled = checked; if (!refreshingAnimUi) applySettings(true); }));
-    tuningSlider(card, "hero", "Hero 形變強度", 0, 100, heroMorphPercent, "%",
-        v -> heroMorphPercent = v);
-    card.addView(sectionLabel("點擊縮放"));
-    tuningSliderDesc(card, "clickZoomStart", "起始縮放",
-        "新畫面從點的位置以多小開始放大，越小展開感越強",
-        10, 90, clickZoomStartPercent, "%", v -> clickZoomStartPercent = v);
-    tuningSliderDesc(card, "clickZoomDim", "背景暗化",
-        "展開時舊畫面變暗多少，營造背景退後的感覺（模糊需系統支援，這裡用暗化＋放大代替）",
-        0, 80, clickZoomDimPercent, "%", v -> clickZoomDimPercent = v);
     return card;
   }
 
@@ -4232,15 +4554,7 @@ public final class MainActivity extends Activity {
     return animPreviewFrame;
   }
 
-  private void refreshTransitionChecks() {
-    String current = EffectSettings.normalizeTransition(transitionStyle);
-    for (int i = 0; i < transitionChecks.size() && i < TRANSITION_VALUES.length; i++) {
-      transitionChecks.get(i).setText(
-          TRANSITION_VALUES[i].equals(current) ? "✓" : "");
-    }
-  }
-
-  /** Plays the chosen transition + message bounce on the preview card, iOS curve included. */
+  /** Plays the iOS slide + message bounce on the preview card. */
   private void playAnimationPreview() {
     if (animPreviewCard == null || animPreviewFrame == null) return;
     int width = animPreviewFrame.getWidth();
@@ -4251,79 +4565,19 @@ public final class MainActivity extends Activity {
     android.view.animation.PathInterpolator ios =
         new android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f);
     animPreviewCard.animate().cancel();
-    animPreviewCard.setTranslationX(0f);
     animPreviewCard.setTranslationY(0f);
     animPreviewCard.setScaleX(1f);
     animPreviewCard.setScaleY(1f);
     animPreviewCard.setAlpha(1f);
     animPreviewCard.setRotationY(0f);
-    String style = EffectSettings.normalizeTransition(transitionStyle);
-    if (duration == 0
-        || EffectSettings.TRANSITION_NONE.equals(style)
-        || EffectSettings.TRANSITION_DEFAULT.equals(style)) {
+    if (duration == 0) {
+      animPreviewCard.setTranslationX(0f);
       playBubblePreview(duration);
       return;
     }
-    int height = animPreviewFrame.getHeight();
-    animPreviewCard.setCameraDistance(Math.max(width, height) * 4f);
-    switch (style) {
-      case EffectSettings.TRANSITION_IOS_PUSH:
-        animPreviewCard.setTranslationX(width);
-        break;
-      case EffectSettings.TRANSITION_FADE:
-        animPreviewCard.setAlpha(0f);
-        break;
-      case EffectSettings.TRANSITION_SCALE_FADE:
-        float hs = heroMorphEnabled ? 1f - 0.30f * (heroMorphPercent / 100f) : 0.92f;
-        animPreviewCard.setScaleX(hs); animPreviewCard.setScaleY(hs);
-        animPreviewCard.setAlpha(0f);
-        break;
-      case EffectSettings.TRANSITION_ZOOM:
-        float zs = heroMorphEnabled ? 1f - 0.55f * (heroMorphPercent / 100f) : 0.6f;
-        animPreviewCard.setScaleX(zs); animPreviewCard.setScaleY(zs);
-        break;
-      case EffectSettings.TRANSITION_CUBE:
-        animPreviewCard.setPivotX(0f);
-        animPreviewCard.setPivotY(animPreviewCard.getHeight() / 2f);
-        animPreviewCard.setRotationY(70f * (transitionDepthPercent / 50f));
-        animPreviewCard.setTranslationX(width * 0.55f);
-        break;
-      case EffectSettings.TRANSITION_FLIP:
-        animPreviewCard.setPivotX(animPreviewCard.getWidth() / 2f);
-        animPreviewCard.setPivotY(animPreviewCard.getHeight() / 2f);
-        animPreviewCard.setRotationY(90f * (transitionDepthPercent / 50f));
-        animPreviewCard.setAlpha(0f);
-        break;
-      case EffectSettings.TRANSITION_DOOR:
-        animPreviewCard.setPivotX(0f);
-        animPreviewCard.setPivotY(animPreviewCard.getHeight() / 2f);
-        animPreviewCard.setRotationY(-70f * (transitionDepthPercent / 50f));
-        break;
-      case EffectSettings.TRANSITION_STACK:
-        animPreviewCard.setTranslationY(height * 0.12f);
-        animPreviewCard.setScaleX(0.95f); animPreviewCard.setScaleY(0.95f);
-        animPreviewCard.setAlpha(0f);
-        break;
-      case EffectSettings.TRANSITION_BOTTOM:
-        animPreviewCard.setTranslationY(height);
-        break;
-      case EffectSettings.TRANSITION_CLICK_ZOOM: {
-        // Expand from the tap point inside the preview frame.
-        animPreviewCard.setPivotX(animPreviewFrame.getWidth() * tapOriginX
-            - animPreviewCard.getLeft());
-        animPreviewCard.setPivotY(animPreviewFrame.getHeight() * tapOriginY
-            - animPreviewCard.getTop());
-        float cs = clickZoomStartPercent / 100f;
-        animPreviewCard.setScaleX(cs); animPreviewCard.setScaleY(cs);
-        animPreviewCard.setAlpha(0f);
-        break;
-      }
-      default:
-        break;
-    }
+    animPreviewCard.setTranslationX(width);
     animPreviewCard.animate()
-        .translationX(0f).translationY(0f)
-        .scaleX(1f).scaleY(1f).alpha(1f).rotationY(0f)
+        .translationX(0f)
         .setDuration(duration)
         .setInterpolator(ios)
         .withEndAction(() -> playBubblePreview(duration))
@@ -4429,7 +4683,7 @@ public final class MainActivity extends Activity {
       int stickerSpeed, boolean folderSwitch, boolean bottomNav, boolean swipeBackValue,
       boolean broadcast) {
     animSpeedPercent = speed;
-    transitionStyle = transition;
+    transitionStyle = EffectSettings.TRANSITION_IOS_PUSH; // 1.6.9: only style
     messageAnim = message;
     stickerSpeedPercent = stickerSpeed;
     folderSwitchAnim = folderSwitch;
@@ -4446,7 +4700,6 @@ public final class MainActivity extends Activity {
       if (folderSwitchSwitch != null) folderSwitchSwitch.setChecked(folderSwitch);
       if (bottomNavSwitch != null) bottomNavSwitch.setChecked(bottomNav);
       if (swipeBackSwitch != null) swipeBackSwitch.setChecked(swipeBackValue);
-      refreshTransitionChecks();
       if (messageSegmented != null) {
         messageSegmented.setSelected(indexOfValue(MESSAGE_VALUES, message), true);
       }
@@ -4549,6 +4802,13 @@ public final class MainActivity extends Activity {
           getIntent().removeExtra("page");
           recreate();
         }));
+    toggleCard.addView(divider(0));
+    liquidGlassSwitch = new Switch(this);
+    toggleCard.addView(switchRow(liquidGlassSwitch, "LINE Liquid Glass（實驗性）",
+        "LINE 主頁底欄與聊天室頂欄／輸入列加上半透明玻璃膠囊"
+            + "（無即時模糊）；Knot 隱藏分頁時自動不顯示。",
+        liquidGlass,
+        checked -> { liquidGlass = checked; applySettings(true); }));
     root.addView(toggleCard);
 
     LinearLayout accentCard = card();
@@ -4657,6 +4917,7 @@ public final class MainActivity extends Activity {
         checked -> {
           perfDiagEnabled = checked;
           applySettings(true);
+          refreshHealth();
         }));
     perfStatusView = text("記憶體狀態：尚無報告（開啟 LINE 使用一段時間後按重新整理）",
         UiKit.TEXT_BODY, colorText, true);
@@ -4670,6 +4931,7 @@ public final class MainActivity extends Activity {
         checked -> {
           perfGuardEnabled = checked;
           applySettings(true);
+          refreshHealth();
         }));
     Button restartLine = new Button(this);
     restartLine.setText("一鍵重啟 LINE");
@@ -4917,9 +5179,95 @@ public final class MainActivity extends Activity {
     }
   }
 
+
+  // ---- 1.6.9 hook health lights ----------------------------------------------
+
+  private java.util.List<HookHealth.Row> currentHealthRows() {
+    HookHealth.Inputs in = new HookHealth.Inputs();
+    in.hookStatus = ProbeReceiver.hookStatusText(this);
+    in.perfReport = ProbeReceiver.perfText(this);
+    in.categoriesOn = categoriesEnabled;
+    in.nativeMergeOn = nativeMergeEnabled;
+    in.swipeBackOn = swipeBack;
+    in.effectOff = EffectSettings.EFFECT_OFF.equals(effect);
+    in.weatherLinkOn = weatherLinkEnabled;
+    in.perfDiagOn = perfDiagEnabled;
+    in.perfGuardOn = perfGuardEnabled;
+    return HookHealth.evaluate(in);
+  }
+
+  private int healthColor(HookHealth.Level level) {
+    switch (level) {
+      case OK: return darkMode ? Color.rgb(88, 214, 141) : Color.rgb(34, 150, 84);
+      case DEGRADED: return darkMode ? Color.rgb(255, 204, 0) : Color.rgb(190, 138, 0);
+      case FAILED: return theme.error;
+      default: return colorMuted;
+    }
+  }
+
+  /** Knot-style list: one feature per row, status light + word at the right. */
+  private View buildHealthCard() {
+    LinearLayout card = card();
+    ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = 0;
+    card.addView(text("Hook 健康燈", 13, theme.section, false));
+    healthSummaryView = text("", UiKit.TEXT_LABEL, colorMuted, false);
+    healthSummaryView.setPadding(0, dp(3), 0, dp(6));
+    healthSummaryView.setLineSpacing(0, 1.35f);
+    card.addView(healthSummaryView);
+    healthRows = new LinearLayout(this);
+    healthRows.setOrientation(LinearLayout.VERTICAL);
+    card.addView(healthRows);
+    refreshHealth();
+    return card;
+  }
+
+  private void refreshHealth() {
+    if (healthRows == null) return;
+    java.util.List<HookHealth.Row> rows = currentHealthRows();
+    if (healthSummaryView != null) {
+      healthSummaryView.setText(HookHealth.summaryText(rows)
+          + "・綠正常／黃降級（fallback 中）／紅失敗／灰尚未檢查或已關閉");
+    }
+    healthRows.removeAllViews();
+    for (int i = 0; i < rows.size(); i++) {
+      HookHealth.Row row = rows.get(i);
+      if (i > 0) healthRows.addView(divider(22));
+      LinearLayout line = new LinearLayout(this);
+      line.setOrientation(LinearLayout.HORIZONTAL);
+      line.setGravity(Gravity.CENTER_VERTICAL);
+      line.setMinimumHeight(dp(56));
+      line.setPadding(0, dp(9), 0, dp(9));
+      line.setContentDescription(row.title + "：" + row.levelLabel() + "，" + row.detail);
+      View dot = new View(this);
+      GradientDrawable dotBg = new GradientDrawable();
+      dotBg.setShape(GradientDrawable.OVAL);
+      dotBg.setColor(healthColor(row.level));
+      dot.setBackground(dotBg);
+      LinearLayout.LayoutParams dotParams =
+          new LinearLayout.LayoutParams(dp(10), dp(10));
+      dotParams.setMargins(0, 0, dp(12), 0);
+      line.addView(dot, dotParams);
+      LinearLayout texts = new LinearLayout(this);
+      texts.setOrientation(LinearLayout.VERTICAL);
+      texts.setPadding(0, 0, dp(8), 0);
+      texts.addView(text(row.title, UiKit.TEXT_BODY, colorText, false));
+      TextView detail = text(row.detail, UiKit.TEXT_LABEL, colorMuted, false);
+      detail.setPadding(0, dp(2), 0, 0);
+      detail.setLineSpacing(0, 1.3f);
+      texts.addView(detail);
+      line.addView(texts, new LinearLayout.LayoutParams(0,
+          LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+      TextView status = text(row.levelLabel(), UiKit.TEXT_LABEL,
+          healthColor(row.level), true);
+      line.addView(status);
+      healthRows.addView(line);
+    }
+  }
+
   private View buildDiagnosticsDetailPage() {
     LinearLayout root = new LinearLayout(this);
-    root.addView(detailHeader("探測與診斷", "手機效能報告、LINE 效能診斷、Hook 狀態與崩潰報告。"));
+    root.addView(detailHeader("探測與診斷", "Hook 健康燈、手機效能報告、LINE 效能診斷與崩潰報告。"));
+    root.addView(buildHealthCard());
     root.addView(buildPerfCard());
     root.addView(buildDeviceReportCard());
 
@@ -4959,7 +5307,8 @@ public final class MainActivity extends Activity {
       }
       android.content.ClipboardManager clipboard =
           (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("sakura-probe", result));
+      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("sakura-probe",
+          HookHealth.reportText(currentHealthRows(), appVersionName()) + "\n" + result));
       Toast.makeText(this, "探測結果已複製", Toast.LENGTH_SHORT).show();
     });
     LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
@@ -5028,6 +5377,7 @@ public final class MainActivity extends Activity {
   }
 
   private void refreshProbeResult() {
+    refreshHealth();
     refreshPerfResult();
     refreshDeviceReport();
     if (probeResultView == null) return;
@@ -5093,6 +5443,8 @@ public final class MainActivity extends Activity {
       dashHandler.postDelayed(dashAutoRefresh, 2000);
     }
     reloadConfigFromPrefs();
+    if (weatherLinkEnabled) refreshWeather(false);
+    refreshWeatherUi();
   }
 
   @Override

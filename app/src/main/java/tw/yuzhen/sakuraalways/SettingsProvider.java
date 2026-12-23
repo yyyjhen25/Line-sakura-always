@@ -95,7 +95,20 @@ public final class SettingsProvider extends ContentProvider {
               EffectSettings.KEY_SCROLL_OVERSCROLL,
               EffectSettings.KEY_SCROLL_FRAME_GUARD,
               EffectSettings.KEY_CLICK_ZOOM_START,
-              EffectSettings.KEY_CLICK_ZOOM_DIM
+              EffectSettings.KEY_CLICK_ZOOM_DIM,
+              EffectSettings.KEY_WEATHER_LINK,
+              EffectSettings.KEY_WEATHER_CITY,
+              EffectSettings.KEY_WEATHER_CODE,
+              EffectSettings.KEY_WEATHER_IS_DAY,
+              EffectSettings.KEY_WEATHER_PRECIP,
+              EffectSettings.KEY_WEATHER_EFFECT,
+              EffectSettings.KEY_WEATHER_DENSITY,
+              EffectSettings.KEY_WEATHER_SPEED,
+              EffectSettings.KEY_WEATHER_FETCHED_AT,
+              EffectSettings.KEY_WEATHER_LABEL,
+              EffectSettings.KEY_WEATHER_WIND_DIR,
+              EffectSettings.KEY_ELASTIC_BUBBLES,
+              EffectSettings.KEY_LIQUID_GLASS
             });
     cursor.addRow(
         new Object[] {
@@ -157,7 +170,20 @@ public final class SettingsProvider extends ContentProvider {
           settings.scrollOverscrollPercent,
           settings.scrollFrameGuard ? 1 : 0,
           settings.clickZoomStartPercent,
-          settings.clickZoomDimPercent
+          settings.clickZoomDimPercent,
+          settings.weatherLinkEnabled ? 1 : 0,
+          settings.weatherCity,
+          settings.weatherCode,
+          settings.weatherIsDay ? 1 : 0,
+          settings.weatherPrecipMm,
+          settings.weatherEffect,
+          settings.weatherDensityPercent,
+          settings.weatherSpeedPercent,
+          settings.weatherFetchedAt,
+          settings.weatherLabel,
+          settings.weatherWindDirDeg,
+          settings.elasticBubblesEnabled ? 1 : 0,
+          settings.liquidGlassEnabled ? 1 : 0
         });
     return cursor;
   }

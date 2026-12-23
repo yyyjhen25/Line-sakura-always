@@ -10,8 +10,8 @@ android {
         applicationId 'tw.yuzhen.sakuraalways'
         minSdk 26
         targetSdk 35
-        versionCode 66
-        versionName '1.6.3'
+        versionCode 77
+        versionName '1.6.14'
     }
 
     buildTypes {
@@ -37,4 +37,6 @@ android {
 
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
+    // 1.6.8 DexKit probe only (Apache-2.0, core LGPL-3.0); manual anchors stay authoritative.
+    implementation 'org.luckypray:dexkit:2.3.1'
 }

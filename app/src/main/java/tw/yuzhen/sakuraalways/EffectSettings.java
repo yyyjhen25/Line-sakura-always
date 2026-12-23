@@ -40,6 +40,14 @@ public final class EffectSettings {
   // 1.4.0: meteor streaks + twinkling starfield (AMOLED companions).
   public static final String EFFECT_METEOR = "meteor";
   public static final String EFFECT_STARFIELD = "starfield";
+  // 1.6.5 weather effects (also manually selectable): warm sun motes, wind-blown
+  // leaves, cloud wisps, thunder rain with lightning glow, fog bands, rainbow motes.
+  public static final String EFFECT_SUN = "sun";
+  public static final String EFFECT_WIND_LEAVES = "wind_leaves";
+  public static final String EFFECT_CLOUD = "cloud";
+  public static final String EFFECT_THUNDER = "thunder";
+  public static final String EFFECT_FOG = "fog";
+  public static final String EFFECT_RAINBOW = "rainbow";
   // Plural aliases for the 0.9.0 effects (same stored values).
   public static final String EFFECT_HEARTS = EFFECT_HEART;
   public static final String EFFECT_STARS = EFFECT_STAR;
@@ -50,12 +58,13 @@ public final class EffectSettings {
   public static final String[] EFFECT_VALUES = {
     EFFECT_SAKURA, EFFECT_SNOW, EFFECT_MAPLE, EFFECT_RAIN, EFFECT_OFF,
     EFFECT_HEART, EFFECT_STAR, EFFECT_BUBBLE, EFFECT_FIREFLY, EFFECT_GINKGO, EFFECT_CONFETTI,
-    EFFECT_METEOR, EFFECT_STARFIELD
+    EFFECT_METEOR, EFFECT_STARFIELD,
+    EFFECT_SUN, EFFECT_WIND_LEAVES, EFFECT_CLOUD, EFFECT_THUNDER, EFFECT_FOG, EFFECT_RAINBOW
   };
   /** Display names matching {@link #EFFECT_VALUES} by index (no emoji; UI may add its own). */
   public static final String[] EFFECT_NAMES = {
     "櫻花", "雪花", "楓葉", "雨滴", "關閉", "愛心", "星星", "泡泡", "螢火蟲", "銀杏", "紙片",
-    "流星", "星空"
+    "流星", "星空", "晴天太陽", "刮風落葉", "陰天雲絮", "雷雨微光", "霧氣", "彩虹光點"
   };
   public static final int EFFECT_COUNT = EFFECT_VALUES.length;
 
@@ -95,6 +104,12 @@ public final class EffectSettings {
       case EFFECT_CONFETTI:
       case EFFECT_METEOR:
       case EFFECT_STARFIELD:
+      case EFFECT_SUN:
+      case EFFECT_WIND_LEAVES:
+      case EFFECT_CLOUD:
+      case EFFECT_THUNDER:
+      case EFFECT_FOG:
+      case EFFECT_RAINBOW:
         return effect;
       case "hearts":
         return EFFECT_HEART;
@@ -117,54 +132,22 @@ public final class EffectSettings {
     }
   }
 
-  // Animation transition styles (0.6.0; list expanded 1.5.0, inspired by
-  // AwesomeNavigation / LightNavigation / glide_transitions / FragmentAnimations).
-  public static final String TRANSITION_DEFAULT = "default";
+  // Screen transition (1.6.9): iOS slide is the only style. The other ten
+  // picker styles (系統預設／淡入／縮放淡入／立方體／翻頁／門開／堆疊／
+  // 底部彈出／縮放／無動畫) and the hidden legacy ios_zoom / click_zoom
+  // values were removed for personal use; any stored or backed-up value
+  // normalizes to ios_push, so old prefs/backups migrate silently. Chat
+  // enter/exit runs the system-window slide, other screens the decor slide,
+  // swipe-back keeps its own gesture (incl. 1.6.7 scrim).
   public static final String TRANSITION_IOS_PUSH = "ios_push";
-  /** Legacy alias of scale-fade, kept so old prefs/backups keep working. */
-  public static final String TRANSITION_IOS_ZOOM = "ios_zoom";
-  public static final String TRANSITION_FADE = "fade";
-  public static final String TRANSITION_SCALE_FADE = "scale_fade";
-  public static final String TRANSITION_CUBE = "cube";
-  public static final String TRANSITION_FLIP = "flip";
-  public static final String TRANSITION_DOOR = "door";
-  public static final String TRANSITION_STACK = "stack";
-  public static final String TRANSITION_BOTTOM = "bottom";
-  public static final String TRANSITION_ZOOM = "zoom";
-  public static final String TRANSITION_NONE = "none";
-  /** 1.5.2: expand from the tapped row/icon position, shrink back to it. */
-  public static final String TRANSITION_CLICK_ZOOM = "click_zoom";
 
-  /** Picker order for the 動畫頁 transition list (1.5.0). */
-  public static final String[] TRANSITION_VALUES = {
-    TRANSITION_DEFAULT, TRANSITION_IOS_PUSH, TRANSITION_FADE, TRANSITION_SCALE_FADE,
-    TRANSITION_CUBE, TRANSITION_FLIP, TRANSITION_DOOR, TRANSITION_STACK,
-    TRANSITION_BOTTOM, TRANSITION_ZOOM, TRANSITION_NONE
-  };
-  public static final String[] TRANSITION_NAMES = {
-    "系統預設", "iOS 滑入視差", "淡入", "縮放淡入", "立方體", "翻頁",
-    "門開", "堆疊", "底部彈出", "縮放", "無動畫"
-  };
-  public static final String[] TRANSITION_DESCS = {
-    "LINE 原本的轉場", "新畫面右滑入，舊畫面視差左移", "新畫面淡入覆蓋",
-    "縮小淡入放大至定位", "像立方體側面轉入", "像翻書頁翻入",
-    "以左緣為軸像開門", "新畫面疊上，舊畫面縮小退後", "從底部滑上",
-    "從小放大至定位", "立即切換，無轉場"
-  };
-
-  /** Canonical style: legacy ios_zoom reads as scale_fade everywhere. */
+  /** Canonical style: always iOS slide since 1.6.9. */
   public static String normalizeTransition(String style) {
-    if (TRANSITION_IOS_ZOOM.equals(style)
-        || TRANSITION_CLICK_ZOOM.equals(style)) return TRANSITION_SCALE_FADE;
-    return isKnownTransition(style) ? style : TRANSITION_DEFAULT;
+    return TRANSITION_IOS_PUSH;
   }
 
   public static String transitionName(String style) {
-    String normalized = normalizeTransition(style);
-    for (int i = 0; i < TRANSITION_VALUES.length; i++) {
-      if (TRANSITION_VALUES[i].equals(normalized)) return TRANSITION_NAMES[i];
-    }
-    return TRANSITION_NAMES[0];
+    return "iOS 滑入";
   }
 
   // Message appearance animation (0.6.0, experimental).
@@ -199,6 +182,30 @@ public final class EffectSettings {
   public static final String KEY_ACCENT_COLOR = "accent_color";
   /** AMOLED pure-black background (1.4.0, default off). */
   public static final String KEY_AMOLED = "amoled_black";
+  // 1.6.5 weather-linked effect. Only the mapped result travels to LINE:
+  // code/effect/scales/fetch time/city label. Coordinates never leave the
+  // settings app (and only coarse, rounded ones go to Open-Meteo).
+  public static final String KEY_WEATHER_LINK = "weather_link_enabled";
+  public static final String KEY_WEATHER_CITY = "weather_city";
+  public static final String KEY_WEATHER_CODE = "weather_code";
+  public static final String KEY_WEATHER_IS_DAY = "weather_is_day";
+  public static final String KEY_WEATHER_PRECIP = "weather_precip_mm";
+  public static final String KEY_WEATHER_EFFECT = "weather_effect";
+  public static final String KEY_WEATHER_DENSITY = "weather_density_percent";
+  public static final String KEY_WEATHER_SPEED = "weather_speed_percent";
+  public static final String KEY_WEATHER_FETCHED_AT = "weather_fetched_at";
+  public static final String KEY_WEATHER_LABEL = "weather_label";
+  public static final String KEY_WEATHER_WIND_DIR = "weather_wind_dir_deg";
+  /** Elastic message bubbles (1.6.10, default off): spring press/drag feedback. */
+  public static final String KEY_ELASTIC_BUBBLES = "elastic_bubbles_enabled";
+  /** Liquid Glass bars (1.6.10, default off): translucent capsule overlays. */
+  public static final String KEY_LIQUID_GLASS = "liquid_glass_enabled";
+  /** Settings-app only: location mode + rounded coarse coords (never transported). */
+  public static final String KEY_WEATHER_FOLLOW_LOCATION = "weather_follow_location";
+  public static final String KEY_WEATHER_LAT = "weather_lat_rounded";
+  public static final String KEY_WEATHER_LON = "weather_lon_rounded";
+  /** Weather observation is trusted for 3h; older falls back to manual effect. */
+  public static final long WEATHER_MAX_AGE_MS = 3L * 60 * 60 * 1000;
 
   // ---- 1.5.1 fine-grained motion tuning (iOS-animation concepts, own code) ----
   // Hero = shared-element morph, Gemini = scroll-driven list transforms,
@@ -390,6 +397,24 @@ public final class EffectSettings {
   public final int accentColor;
   /** AMOLED pure-black palette for settings app + in-LINE dialogs (1.4.0). */
   public final boolean amoled;
+  // 1.6.5 weather link state (mutable so every legacy constructor defaults it
+  // off; readers stamp it after construction, copy helpers preserve it).
+  public boolean weatherLinkEnabled;
+  // 1.6.10 elastic bubbles + Liquid Glass (mutable like weather state so
+  // every legacy constructor defaults them off; readers stamp after build).
+  public boolean elasticBubblesEnabled;
+  public boolean liquidGlassEnabled;
+  public String weatherCity = "宜蘭市";
+  public int weatherCode = -1;
+  public boolean weatherIsDay = true;
+  public float weatherPrecipMm;
+  public String weatherEffect;
+  public int weatherDensityPercent = 100;
+  public int weatherSpeedPercent = 100;
+  public long weatherFetchedAt;
+  public String weatherLabel = "";
+  /** Wind direction degrees (from), -1 unknown; drives leaf drift direction. */
+  public int weatherWindDirDeg = -1;
   // 1.5.1 fine-grained motion tuning; defaults = 1.5.0 behaviour.
   public final int springStiffness;
   public final int springDampingPercent;
@@ -451,7 +476,7 @@ public final class EffectSettings {
       boolean categoriesEnabled, boolean nativeMergeEnabled, String categoriesJson) {
     this(effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
         nativeMergeEnabled, categoriesJson,
-        100, TRANSITION_DEFAULT, MESSAGE_DEFAULT, 100, false, false, false);
+        100, TRANSITION_IOS_PUSH, MESSAGE_DEFAULT, 100, false, false, false);
   }
 
   public EffectSettings(
@@ -697,7 +722,7 @@ public final class EffectSettings {
 
   /** Copy with the categories config attached (settings app side, before transport). */
   public EffectSettings withCategoriesJson(String json) {
-    return new EffectSettings(
+    return copyWeatherFrom(new EffectSettings(
         effect, sizePercent, speedPercent, densityPercent, categoriesEnabled,
         nativeMergeEnabled, json,
         animSpeedPercent, transitionStyle, messageAnim, stickerSpeedPercent,
@@ -713,7 +738,63 @@ public final class EffectSettings {
         messageBouncePercent, navBouncePercent, folderSlideDp, folderFadePercent,
         particleSwayPercent, particleSpinPercent, particleWindPercent,
         scrollSmoothPercent, scrollFrictionPercent, scrollOverscrollPercent,
-        scrollFrameGuard, clickZoomStartPercent, clickZoomDimPercent);
+        scrollFrameGuard, clickZoomStartPercent, clickZoomDimPercent), this);
+  }
+
+  /** Copies weather-link state from {@code other} into this, returns this. */
+  public EffectSettings copyWeatherFrom(EffectSettings other) {
+    if (other == null) return this;
+    weatherLinkEnabled = other.weatherLinkEnabled;
+    weatherCity = other.weatherCity;
+    weatherCode = other.weatherCode;
+    weatherIsDay = other.weatherIsDay;
+    weatherPrecipMm = other.weatherPrecipMm;
+    weatherEffect = other.weatherEffect;
+    weatherDensityPercent = other.weatherDensityPercent;
+    weatherSpeedPercent = other.weatherSpeedPercent;
+    weatherFetchedAt = other.weatherFetchedAt;
+    weatherLabel = other.weatherLabel;
+    weatherWindDirDeg = other.weatherWindDirDeg;
+    elasticBubblesEnabled = other.elasticBubblesEnabled;
+    liquidGlassEnabled = other.liquidGlassEnabled;
+    return this;
+  }
+
+  private static EffectSettings copyWeatherFrom(EffectSettings target, EffectSettings other) {
+    return target.copyWeatherFrom(other);
+  }
+
+  /** True when weather link is on and the observation is fresh enough to trust. */
+  public boolean weatherFresh() {
+    if (!weatherLinkEnabled || weatherFetchedAt <= 0) return false;
+    long age = System.currentTimeMillis() - weatherFetchedAt;
+    return age >= -600_000L && age <= WEATHER_MAX_AGE_MS
+        && normalizeEffect(weatherEffect) != null;
+  }
+
+  /**
+   * Effect actually rendered: weather-mapped when linked+fresh, else manual.
+   * Manual 關閉 stays a master off even with weather link on.
+   */
+  public String effectiveEffect() {
+    if (EFFECT_OFF.equals(effect)) return EFFECT_OFF;
+    return weatherFresh() ? normalizeEffect(weatherEffect) : effect;
+  }
+
+  /** Diagnostics line; state/code/effect/age only, never coordinates. */
+  public String weatherDiagnosticLine() {
+    long ageMin = weatherFetchedAt <= 0 ? -1
+        : Math.max(0, (System.currentTimeMillis() - weatherFetchedAt) / 60000L);
+    String state = !weatherLinkEnabled ? "off"
+        : weatherFetchedAt <= 0 ? "no-data"
+        : weatherFresh() ? "active" : "stale-fallback";
+    return "weather-link: state=" + state + " code=" + weatherCode
+        + " day=" + (weatherIsDay ? 1 : 0)
+        + " precip=" + weatherPrecipMm + "mm"
+        + " effect=" + effectiveEffect()
+        + " manual=" + effect
+        + " density=" + weatherDensityPercent + "% speed=" + weatherSpeedPercent + "%"
+        + " city=" + weatherCity + " ageMin=" + ageMin;
   }
 
   public static EffectSettings defaults() {
@@ -721,7 +802,7 @@ public final class EffectSettings {
   }
 
   public boolean isOff() {
-    return EFFECT_OFF.equals(effect);
+    return EFFECT_OFF.equals(effectiveEffect());
   }
 
   public float sizeScale() {
@@ -729,17 +810,24 @@ public final class EffectSettings {
   }
 
   public float speedScale() {
-    return speedPercent / 100f;
+    float scale = speedPercent / 100f;
+    if (weatherFresh() && !EFFECT_OFF.equals(effect)) {
+      scale *= clamp(weatherSpeedPercent, 30, 200) / 100f;
+    }
+    return scale;
   }
 
   public float densityScale() {
-    return densityPercent / 100f;
+    float scale = densityPercent / 100f;
+    if (weatherFresh() && !EFFECT_OFF.equals(effect)) {
+      scale *= clamp(weatherDensityPercent, 20, 250) / 100f;
+    }
+    return scale;
   }
 
   /** True when every animation setting is at its stock-LINE default. */
   public boolean animationIsDefault() {
     return animSpeedPercent == 100
-        && TRANSITION_DEFAULT.equals(transitionStyle)
         && MESSAGE_DEFAULT.equals(messageAnim)
         && stickerSpeedPercent == 100
         && !folderSwitchAnim
@@ -805,7 +893,14 @@ public final class EffectSettings {
         && scrollOverscrollPercent == other.scrollOverscrollPercent
         && scrollFrameGuard == other.scrollFrameGuard
         && clickZoomStartPercent == other.clickZoomStartPercent
-        && clickZoomDimPercent == other.clickZoomDimPercent;
+        && clickZoomDimPercent == other.clickZoomDimPercent
+        && elasticBubblesEnabled == other.elasticBubblesEnabled
+        && liquidGlassEnabled == other.liquidGlassEnabled
+        && weatherLinkEnabled == other.weatherLinkEnabled
+        && weatherCode == other.weatherCode
+        && weatherFetchedAt == other.weatherFetchedAt
+        && java.util.Objects.equals(weatherEffect, other.weatherEffect)
+        && java.util.Objects.equals(weatherCity, other.weatherCity);
   }
 
   public static boolean isKnownEffect(String effect) {
@@ -813,12 +908,7 @@ public final class EffectSettings {
   }
 
   public static boolean isKnownTransition(String style) {
-    if (style == null) return false;
-    if (TRANSITION_IOS_ZOOM.equals(style)) return true;
-    for (String value : TRANSITION_VALUES) {
-      if (value.equals(style)) return true;
-    }
-    return false;
+    return TRANSITION_IOS_PUSH.equals(style);
   }
 
   public static boolean isKnownMessageAnim(String anim) {
@@ -827,11 +917,10 @@ public final class EffectSettings {
         || MESSAGE_OFF.equals(anim);
   }
 
-  /** Pre-0.6.3 settings have no swipe-back key: users who already customized the
-   *  transition to an iOS style get swipe-back on; stock users stay stock. */
+  /** Pre-0.6.3 settings have no swipe-back key; iOS slide is the only
+   *  transition since 1.6.9, so the default is on. */
   static boolean swipeBackDefaultFor(String transitionStyle) {
-    return TRANSITION_IOS_PUSH.equals(transitionStyle)
-        || TRANSITION_IOS_ZOOM.equals(transitionStyle);
+    return true;
   }
 
   // 1.5.1 tuning tail shared by prefs/bundle/provider readers. Missing
@@ -843,7 +932,7 @@ public final class EffectSettings {
   }
 
   private static EffectSettings withTuning(EffectSettings base, TuningReader r) {
-    return new EffectSettings(
+    return copyWeatherFrom(new EffectSettings(
         base.effect, base.sizePercent, base.speedPercent, base.densityPercent,
         base.categoriesEnabled, base.nativeMergeEnabled, base.categoriesJson,
         base.animSpeedPercent, base.transitionStyle, base.messageAnim,
@@ -872,11 +961,37 @@ public final class EffectSettings {
         r.getInt(KEY_PARTICLE_WIND, 0),
         r.getInt(KEY_SCROLL_SMOOTH, 60), r.getInt(KEY_SCROLL_FRICTION, 100),
         r.getInt(KEY_SCROLL_OVERSCROLL, 50), r.getBool(KEY_SCROLL_FRAME_GUARD, true),
-        r.getInt(KEY_CLICK_ZOOM_START, 30), r.getInt(KEY_CLICK_ZOOM_DIM, 40));
+        r.getInt(KEY_CLICK_ZOOM_START, 30), r.getInt(KEY_CLICK_ZOOM_DIM, 40)), base);
+  }
+
+  /** Stamps validated weather state onto a freshly built settings object. */
+  private static EffectSettings stampWeather(EffectSettings s, boolean enabled, String city,
+      int code, boolean isDay, float precip, String effect, int density, int speed,
+      long fetchedAt, String label, int windDir) {
+    s.weatherLinkEnabled = enabled;
+    s.weatherCity = city == null || city.isEmpty() || city.length() > 32 ? "宜蘭市" : city;
+    s.weatherCode = code < -1 || code > 99 ? -1 : code;
+    s.weatherIsDay = isDay;
+    s.weatherPrecipMm = Float.isNaN(precip) ? 0f : Math.max(0f, Math.min(50f, precip));
+    s.weatherEffect = normalizeEffect(effect);
+    s.weatherDensityPercent = clamp(density, 20, 250);
+    s.weatherSpeedPercent = clamp(speed, 30, 200);
+    long now = System.currentTimeMillis();
+    s.weatherFetchedAt = fetchedAt <= 0 || fetchedAt > now + 600_000L ? 0 : fetchedAt;
+    s.weatherLabel = label == null || label.length() > 32 ? "" : label;
+    s.weatherWindDirDeg = windDir < 0 || windDir > 360 ? -1 : windDir;
+    return s;
+  }
+
+  private static EffectSettings stampElasticGlass(EffectSettings s, boolean elastic,
+      boolean glass) {
+    s.elasticBubblesEnabled = elastic;
+    s.liquidGlassEnabled = glass;
+    return s;
   }
 
   public static EffectSettings fromPreferences(SharedPreferences prefs) {
-    return withTuning(new EffectSettings(
+    return stampElasticGlass(withTuning(stampWeather(new EffectSettings(
         prefs.getString(KEY_EFFECT, EFFECT_SAKURA),
         prefs.getInt(KEY_SIZE, 100),
         prefs.getInt(KEY_SPEED, 100),
@@ -885,14 +1000,14 @@ public final class EffectSettings {
         prefs.getBoolean(KEY_NATIVE_MERGE, true),
         prefs.getString(KEY_CATEGORIES_JSON, null),
         prefs.getInt(KEY_ANIM_SPEED, 100),
-        prefs.getString(KEY_TRANSITION, TRANSITION_DEFAULT),
+        prefs.getString(KEY_TRANSITION, TRANSITION_IOS_PUSH),
         prefs.getString(KEY_MESSAGE_ANIM, MESSAGE_DEFAULT),
         prefs.getInt(KEY_STICKER_SPEED, 100),
         prefs.getBoolean(KEY_FOLDER_SWITCH_ANIM, false),
         prefs.getBoolean(KEY_BOTTOM_NAV_BOUNCE, false),
         prefs.contains(KEY_SWIPE_BACK)
             ? prefs.getBoolean(KEY_SWIPE_BACK, false)
-            : swipeBackDefaultFor(prefs.getString(KEY_TRANSITION, TRANSITION_DEFAULT)),
+            : swipeBackDefaultFor(prefs.getString(KEY_TRANSITION, TRANSITION_IOS_PUSH)),
         pageMaskFrom(prefs.contains(KEY_PAGE_EFFECTS),
             prefs.getInt(KEY_PAGE_EFFECTS, 0), prefs.getBoolean(KEY_GLOBAL_EFFECT, false)),
         prefs.getBoolean(KEY_SHOW_UNREAD_FOLDER, true),
@@ -901,11 +1016,23 @@ public final class EffectSettings {
         prefs.getBoolean(KEY_PERF_DIAG, true),
         prefs.getBoolean(KEY_PERF_GUARD, true),
         prefs.getInt(KEY_ACCENT_COLOR, 0),
-        prefs.getBoolean(KEY_AMOLED, false)), new TuningReader() {
+        prefs.getBoolean(KEY_AMOLED, false)),
+        prefs.getBoolean(KEY_WEATHER_LINK, false),
+        prefs.getString(KEY_WEATHER_CITY, "宜蘭市"),
+        prefs.getInt(KEY_WEATHER_CODE, -1),
+        prefs.getBoolean(KEY_WEATHER_IS_DAY, true),
+        prefs.getFloat(KEY_WEATHER_PRECIP, 0f),
+        prefs.getString(KEY_WEATHER_EFFECT, null),
+        prefs.getInt(KEY_WEATHER_DENSITY, 100),
+        prefs.getInt(KEY_WEATHER_SPEED, 100),
+        prefs.getLong(KEY_WEATHER_FETCHED_AT, 0L),
+        prefs.getString(KEY_WEATHER_LABEL, ""),
+        prefs.getInt(KEY_WEATHER_WIND_DIR, -1)), new TuningReader() {
       public int getInt(String k, int f) { return prefs.getInt(k, f); }
       public boolean getBool(String k, boolean f) { return prefs.getBoolean(k, f); }
       public String getString(String k, String f) { return prefs.getString(k, f); }
-    });
+    }), prefs.getBoolean(KEY_ELASTIC_BUBBLES, false),
+        prefs.getBoolean(KEY_LIQUID_GLASS, false));
   }
 
   /** Migration: pre-0.8.1 global on -> every page on; global off -> chat room only. */
@@ -976,6 +1103,19 @@ public final class EffectSettings {
         .putBoolean(KEY_SCROLL_FRAME_GUARD, scrollFrameGuard)
         .putInt(KEY_CLICK_ZOOM_START, clickZoomStartPercent)
         .putInt(KEY_CLICK_ZOOM_DIM, clickZoomDimPercent)
+        .putBoolean(KEY_WEATHER_LINK, weatherLinkEnabled)
+        .putString(KEY_WEATHER_CITY, weatherCity)
+        .putInt(KEY_WEATHER_CODE, weatherCode)
+        .putBoolean(KEY_WEATHER_IS_DAY, weatherIsDay)
+        .putFloat(KEY_WEATHER_PRECIP, weatherPrecipMm)
+        .putString(KEY_WEATHER_EFFECT, weatherEffect)
+        .putInt(KEY_WEATHER_DENSITY, weatherDensityPercent)
+        .putInt(KEY_WEATHER_SPEED, weatherSpeedPercent)
+        .putLong(KEY_WEATHER_FETCHED_AT, weatherFetchedAt)
+        .putString(KEY_WEATHER_LABEL, weatherLabel)
+        .putInt(KEY_WEATHER_WIND_DIR, weatherWindDirDeg)
+        .putBoolean(KEY_ELASTIC_BUBBLES, elasticBubblesEnabled)
+        .putBoolean(KEY_LIQUID_GLASS, liquidGlassEnabled)
         .apply();
   }
 
@@ -1049,13 +1189,26 @@ public final class EffectSettings {
     bundle.putBoolean(KEY_SCROLL_FRAME_GUARD, scrollFrameGuard);
     bundle.putInt(KEY_CLICK_ZOOM_START, clickZoomStartPercent);
     bundle.putInt(KEY_CLICK_ZOOM_DIM, clickZoomDimPercent);
+    bundle.putBoolean(KEY_WEATHER_LINK, weatherLinkEnabled);
+    bundle.putString(KEY_WEATHER_CITY, weatherCity);
+    bundle.putInt(KEY_WEATHER_CODE, weatherCode);
+    bundle.putBoolean(KEY_WEATHER_IS_DAY, weatherIsDay);
+    bundle.putFloat(KEY_WEATHER_PRECIP, weatherPrecipMm);
+    if (weatherEffect != null) bundle.putString(KEY_WEATHER_EFFECT, weatherEffect);
+    bundle.putInt(KEY_WEATHER_DENSITY, weatherDensityPercent);
+    bundle.putInt(KEY_WEATHER_SPEED, weatherSpeedPercent);
+    bundle.putLong(KEY_WEATHER_FETCHED_AT, weatherFetchedAt);
+    bundle.putString(KEY_WEATHER_LABEL, weatherLabel);
+    bundle.putInt(KEY_WEATHER_WIND_DIR, weatherWindDirDeg);
+    bundle.putBoolean(KEY_ELASTIC_BUBBLES, elasticBubblesEnabled);
+    bundle.putBoolean(KEY_LIQUID_GLASS, liquidGlassEnabled);
     return bundle;
   }
 
   public static EffectSettings fromBundle(Bundle bundle) {
     // A legit settings bundle has ~26 keys; reject absurd payloads outright.
     if (bundle == null || bundle.size() > 128 || !bundle.containsKey(KEY_EFFECT)) return null;
-    return withTuning(new EffectSettings(
+    return stampElasticGlass(withTuning(stampWeather(new EffectSettings(
         bundle.getString(KEY_EFFECT, EFFECT_SAKURA),
         bundle.getInt(KEY_SIZE, 100),
         bundle.getInt(KEY_SPEED, 100),
@@ -1064,14 +1217,14 @@ public final class EffectSettings {
         bundle.getBoolean(KEY_NATIVE_MERGE, true),
         bundle.getString(KEY_CATEGORIES_JSON),
         bundle.getInt(KEY_ANIM_SPEED, 100),
-        bundle.getString(KEY_TRANSITION, TRANSITION_DEFAULT),
+        bundle.getString(KEY_TRANSITION, TRANSITION_IOS_PUSH),
         bundle.getString(KEY_MESSAGE_ANIM, MESSAGE_DEFAULT),
         bundle.getInt(KEY_STICKER_SPEED, 100),
         bundle.getBoolean(KEY_FOLDER_SWITCH_ANIM, false),
         bundle.getBoolean(KEY_BOTTOM_NAV_BOUNCE, false),
         bundle.containsKey(KEY_SWIPE_BACK)
             ? bundle.getBoolean(KEY_SWIPE_BACK, false)
-            : swipeBackDefaultFor(bundle.getString(KEY_TRANSITION, TRANSITION_DEFAULT)),
+            : swipeBackDefaultFor(bundle.getString(KEY_TRANSITION, TRANSITION_IOS_PUSH)),
         pageMaskFrom(bundle.containsKey(KEY_PAGE_EFFECTS),
             bundle.getInt(KEY_PAGE_EFFECTS, 0), bundle.getBoolean(KEY_GLOBAL_EFFECT, false)),
         bundle.getBoolean(KEY_SHOW_UNREAD_FOLDER, true),
@@ -1080,11 +1233,23 @@ public final class EffectSettings {
         bundle.getBoolean(KEY_PERF_DIAG, true),
         bundle.getBoolean(KEY_PERF_GUARD, true),
         bundle.getInt(KEY_ACCENT_COLOR, 0),
-        bundle.getBoolean(KEY_AMOLED, false)), new TuningReader() {
+        bundle.getBoolean(KEY_AMOLED, false)),
+        bundle.getBoolean(KEY_WEATHER_LINK, false),
+        bundle.getString(KEY_WEATHER_CITY, "宜蘭市"),
+        bundle.getInt(KEY_WEATHER_CODE, -1),
+        bundle.getBoolean(KEY_WEATHER_IS_DAY, true),
+        bundle.getFloat(KEY_WEATHER_PRECIP, 0f),
+        bundle.getString(KEY_WEATHER_EFFECT),
+        bundle.getInt(KEY_WEATHER_DENSITY, 100),
+        bundle.getInt(KEY_WEATHER_SPEED, 100),
+        bundle.getLong(KEY_WEATHER_FETCHED_AT, 0L),
+        bundle.getString(KEY_WEATHER_LABEL, ""),
+        bundle.getInt(KEY_WEATHER_WIND_DIR, -1)), new TuningReader() {
       public int getInt(String k, int f) { return bundle.getInt(k, f); }
       public boolean getBool(String k, boolean f) { return bundle.getBoolean(k, f); }
       public String getString(String k, String f) { return bundle.getString(k, f); }
-    });
+    }), bundle.getBoolean(KEY_ELASTIC_BUBBLES, false),
+        bundle.getBoolean(KEY_LIQUID_GLASS, false));
   }
 
   /**
@@ -1117,8 +1282,21 @@ public final class EffectSettings {
       int perfGuardIndex = cursor.getColumnIndex(KEY_PERF_GUARD);
       int accentIndex = cursor.getColumnIndex(KEY_ACCENT_COLOR);
       int amoledIndex = cursor.getColumnIndex(KEY_AMOLED);
+      int wLinkIndex = cursor.getColumnIndex(KEY_WEATHER_LINK);
+      int wCityIndex = cursor.getColumnIndex(KEY_WEATHER_CITY);
+      int wCodeIndex = cursor.getColumnIndex(KEY_WEATHER_CODE);
+      int wDayIndex = cursor.getColumnIndex(KEY_WEATHER_IS_DAY);
+      int wPrecipIndex = cursor.getColumnIndex(KEY_WEATHER_PRECIP);
+      int wEffectIndex = cursor.getColumnIndex(KEY_WEATHER_EFFECT);
+      int wDensityIndex = cursor.getColumnIndex(KEY_WEATHER_DENSITY);
+      int wSpeedIndex = cursor.getColumnIndex(KEY_WEATHER_SPEED);
+      int wFetchedIndex = cursor.getColumnIndex(KEY_WEATHER_FETCHED_AT);
+      int wLabelIndex = cursor.getColumnIndex(KEY_WEATHER_LABEL);
+      int wWindDirIndex = cursor.getColumnIndex(KEY_WEATHER_WIND_DIR);
+      int elasticIndex = cursor.getColumnIndex(KEY_ELASTIC_BUBBLES);
+      int glassIndex = cursor.getColumnIndex(KEY_LIQUID_GLASS);
       final Cursor c = cursor;
-      return withTuning(new EffectSettings(
+      return stampElasticGlass(withTuning(stampWeather(new EffectSettings(
           cursor.getString(cursor.getColumnIndexOrThrow(KEY_EFFECT)),
           cursor.getInt(cursor.getColumnIndexOrThrow(KEY_SIZE)),
           cursor.getInt(cursor.getColumnIndexOrThrow(KEY_SPEED)),
@@ -1127,7 +1305,7 @@ public final class EffectSettings {
           nativeMergeIndex < 0 || cursor.getInt(nativeMergeIndex) != 0,
           categoriesIndex < 0 ? null : cursor.getString(categoriesIndex),
           animSpeedIndex < 0 ? 100 : cursor.getInt(animSpeedIndex),
-          transitionIndex < 0 ? TRANSITION_DEFAULT : cursor.getString(transitionIndex),
+          transitionIndex < 0 ? TRANSITION_IOS_PUSH : cursor.getString(transitionIndex),
           messageAnimIndex < 0 ? MESSAGE_DEFAULT : cursor.getString(messageAnimIndex),
           stickerSpeedIndex < 0 ? 100 : cursor.getInt(stickerSpeedIndex),
           folderSwitchIndex >= 0 && cursor.getInt(folderSwitchIndex) != 0,
@@ -1135,7 +1313,7 @@ public final class EffectSettings {
           swipeBackIndex >= 0
               ? cursor.getInt(swipeBackIndex) != 0
               : swipeBackDefaultFor(
-                  transitionIndex < 0 ? TRANSITION_DEFAULT : cursor.getString(transitionIndex)),
+                  transitionIndex < 0 ? TRANSITION_IOS_PUSH : cursor.getString(transitionIndex)),
           pageMaskFrom(pageEffectsIndex >= 0,
               pageEffectsIndex < 0 ? 0 : cursor.getInt(pageEffectsIndex),
               globalEffectIndex >= 0 && cursor.getInt(globalEffectIndex) != 0),
@@ -1145,7 +1323,18 @@ public final class EffectSettings {
           perfDiagIndex < 0 || cursor.getInt(perfDiagIndex) != 0,
           perfGuardIndex < 0 || cursor.getInt(perfGuardIndex) != 0,
           accentIndex < 0 ? 0 : cursor.getInt(accentIndex),
-          amoledIndex >= 0 && cursor.getInt(amoledIndex) != 0), new TuningReader() {
+          amoledIndex >= 0 && cursor.getInt(amoledIndex) != 0),
+          wLinkIndex >= 0 && cursor.getInt(wLinkIndex) != 0,
+          wCityIndex < 0 ? "宜蘭市" : cursor.getString(wCityIndex),
+          wCodeIndex < 0 ? -1 : cursor.getInt(wCodeIndex),
+          wDayIndex < 0 || cursor.getInt(wDayIndex) != 0,
+          wPrecipIndex < 0 ? 0f : cursor.getFloat(wPrecipIndex),
+          wEffectIndex < 0 ? null : cursor.getString(wEffectIndex),
+          wDensityIndex < 0 ? 100 : cursor.getInt(wDensityIndex),
+          wSpeedIndex < 0 ? 100 : cursor.getInt(wSpeedIndex),
+          wFetchedIndex < 0 ? 0L : cursor.getLong(wFetchedIndex),
+          wLabelIndex < 0 ? "" : cursor.getString(wLabelIndex),
+          wWindDirIndex < 0 ? -1 : cursor.getInt(wWindDirIndex)), new TuningReader() {
         public int getInt(String k, int f) {
           int i = c.getColumnIndex(k);
           return i < 0 ? f : c.getInt(i);
@@ -1159,7 +1348,8 @@ public final class EffectSettings {
           String v = i < 0 ? null : c.getString(i);
           return v == null ? f : v;
         }
-      });
+      }), elasticIndex >= 0 && cursor.getInt(elasticIndex) != 0,
+          glassIndex >= 0 && cursor.getInt(glassIndex) != 0);
     } catch (Throwable ignored) {
       return null;
     } finally {

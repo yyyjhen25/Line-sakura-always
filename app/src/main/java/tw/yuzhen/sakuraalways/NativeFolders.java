@@ -39,6 +39,19 @@ import java.util.concurrent.ConcurrentHashMap;
  *       {@link Resources#getText(int)}.
  * </ul>
  *
+ * <p>LINE 26.20.0 (262000117) keeps the same architecture with renamed obfuscated
+ * anchors (verified against the official-signed base APK, classes5/6.dex):
+ * ChatListViewModel {@code y72.p1} build {@code H6(List)} / select {@code O6(Long)},
+ * folders flow field {@code Z}, selected flow field {@code A}; sealed folder
+ * {@code b62.a} (fields a/b/c/d unchanged, ids 9000-9004 unchanged), Friend
+ * {@code b62.a$b(ArrayList, boolean)}; page ViewModel {@code y72.e1} (folderId field
+ * {@code b}, click {@code H6(z52.l, b32.a)}, long-press {@code a4(z52.l)}); analytics
+ * label {@code n62.a.a(long)}, click analytics {@code q62.a.a(long, boolean, boolean)};
+ * UTS facade {@code c91.h3} with {@code o()} returning enum {@code c91.h3$b} and
+ * click/long-click {@code h}/{@code m} taking room type {@code c91.c3}. Chat item
+ * unwrap (field {@code a} chain, unread {@code g()}) and the fake-title resId range
+ * (no 0x7f0f resource type in 26.20.0) are unchanged.
+ *
  * <p>Obfuscated names are version-specific. Every hook is feature-detected and validated
  * (class/field/method shapes, native folder ids present); any mismatch leaves {@link #isActive}
  * false and the 0.4.1 overlay strip in {@link ChatFolders} keeps working as fallback. When the
@@ -49,10 +62,78 @@ final class NativeFolders {
 
   private static final String TAG = "SakuraAlways";
 
-  // LINE 26.19.2 obfuscated names (classes6.dex). Validated at install; see class doc.
-  private static final String VIEW_MODEL_CLASS = "t72.o1"; // ChatListViewModel
-  private static final String FOLDER_CLASS = "w52.a"; // sealed ChatFolder
-  private static final String FRIEND_FOLDER_CLASS = "w52.a$b"; // FriendChatFolder(items, dot)
+  /**
+   * One LINE version's obfuscated anchor names. Every name is shape-validated before
+   * any hook is installed; a profile that does not match is skipped entirely and the
+   * next profile (then the overlay fallback) takes over.
+   */
+  static final class Anchors {
+    final String label;
+    final String viewModel; // ChatListViewModel
+    final String buildFolders; // (List) -> ArrayList
+    final String onSelected; // (Long) -> void
+    final String foldersFlowField;
+    final String selectedFlowField;
+    final String folder; // sealed ChatFolder
+    final String friendFolder; // FriendChatFolder(ArrayList, boolean)
+    final String labelMapper;
+    final String labelMethod; // (long) -> String
+    final String clickAnalytics;
+    final String clickAnalyticsMethod; // (long, boolean, boolean)
+    final String utsFacade;
+    final String utsFolderEnum;
+    final String utsRoomType;
+    final String utsClick; // (boolean, boolean, roomType, boolean)
+    final String utsLongClick; // (boolean, boolean, roomType, boolean, int)
+    final String pageViewModel;
+    final String pageFolderIdField; // long
+    final String itemClass;
+    final String stateClass;
+    final String pageClick; // (item, state)
+    final String pageLongPress; // (item)
+    // Folder model field names; manual profiles use a/b/c/d/e, DexKit-resolved
+    // anchors carry the names it derived by field type (1.6.11).
+    String folderIdFieldName = "a";
+    String folderTitleFieldName = "b";
+    String folderDotFieldName = "c";
+    String folderItemsFieldName = "d";
+    String friendItemsFieldName = "e";
+
+    Anchors(String... v) {
+      label = v[0]; viewModel = v[1]; buildFolders = v[2]; onSelected = v[3];
+      foldersFlowField = v[4]; selectedFlowField = v[5]; folder = v[6];
+      friendFolder = v[7]; labelMapper = v[8]; labelMethod = v[9];
+      clickAnalytics = v[10]; clickAnalyticsMethod = v[11]; utsFacade = v[12];
+      utsFolderEnum = v[13]; utsRoomType = v[14]; utsClick = v[15];
+      utsLongClick = v[16]; pageViewModel = v[17]; pageFolderIdField = v[18];
+      itemClass = v[19]; stateClass = v[20]; pageClick = v[21]; pageLongPress = v[22];
+    }
+  }
+
+  private static final Anchors[] ANCHOR_PROFILES = {
+    // LINE 26.20.0 (262000117), classes5/6.dex.
+    new Anchors("26.20.0", "y72.p1", "H6", "O6", "Z", "A", "b62.a", "b62.a$b",
+        "n62.a", "a", "q62.a", "a", "c91.h3", "c91.h3$b", "c91.c3", "h", "m",
+        "y72.e1", "b", "z52.l", "b32.a", "H6", "a4"),
+    // LINE 26.19.2 (261920183), classes5/6.dex.
+    new Anchors("26.19.2", "t72.o1", "q7", "x7", "X", "y", "w52.a", "w52.a$b",
+        "i62.a", "c", "l62.a", "a", "s81.q2", "s81.q2$b", "s81.m2", "c", "h",
+        "t72.c1", "b", "u52.l", "w22.a", "q7", "c5"),
+  };
+
+  private static volatile String anchorProfile = "none";
+  // 1.6.11: which layer supplied the live anchors: dexkit | manual | overlay.
+  private static volatile String anchorSource = "overlay";
+  private static volatile XposedModule moduleRef;
+  private static volatile ClassLoader classLoaderRef;
+
+  static String anchorSource() {
+    return anchorSource;
+  }
+
+  static boolean hooksInstalled() {
+    return hooksInstalled;
+  }
 
   private static final int UNREAD_FOLDER_ID = 9080;
   private static final int CUSTOM_FOLDER_ID_BASE = 9100;
@@ -72,10 +153,9 @@ final class NativeFolders {
 
   static String hookStatusText() {
     String[] order = {
-      "folder-list q7", "folder-select x7", "analytics-label i62.a.c",
-      "click-analytics l62.a.a", "uts-folder s81.q2.o", "uts-click s81.q2.c/h",
-      "click-intercept t72.c1.q7",
-      "longpress-intercept t72.c1.c5", "title-resources", "native-active"
+      "folder-list", "folder-select", "analytics-label",
+      "click-analytics", "uts-folder", "uts-click",
+      "click-intercept", "longpress-intercept", "title-resources", "native-active"
     };
     StringBuilder out = new StringBuilder();
     for (String hook : order) {
@@ -87,16 +167,46 @@ final class NativeFolders {
           : hookStatus.getOrDefault(hook, "not attempted");
       out.append("  ").append(hook).append(": ").append(value).append('\n');
     }
+    out.append("  anchor-profile: ").append(anchorProfile).append('\n');
+    out.append("  anchor-source: ").append(anchorSource).append('\n');
     out.append("  enabled=").append(enabled).append('\n');
-    // 1.3.0: DexKit is not bundled (its AAR + native lib would need staging
-    // inside NPatch LINE); anchors are shape-validated and any mismatch
-    // falls back to the overlay strip. NativeProbe keeps manual anchors.
-    out.append("  anchor-fallback: shape-validated; DexKit not bundled; ")
-        .append("overlay fallback on mismatch\n");
+    // 1.6.11: DexKit-resolved anchors (cached by LINE APK fingerprint) are
+    // primary and shape-validated before any hook installs; manual profiles
+    // are the fallback, the overlay strip is last.
+    out.append("  anchor-fallback: dexkit primary (cached, shape-validated); ")
+        .append("manual profiles fallback; overlay last\n");
+    out.append("  ").append(DexKitProbe.diagnosticLine()).append('\n');
+    EffectSettings weatherSettings = SakuraModule.lastKnownSettings();
+    out.append("  ").append(weatherSettings == null
+        ? "weather-link: state=unknown (no settings yet)"
+        : weatherSettings.weatherDiagnosticLine()).append('\n');
     out.append(ChatFolders.dynamicDiagnostics());
     out.append(Animations.hookStatusText());
     out.append(SettingsInject.statusText());
     return out.toString();
+  }
+
+  /**
+   * Manual anchor name for DexKit comparison (1.6.8): the matched profile's
+   * names, or the newest profile's when none matched yet.
+   */
+  static String manualAnchor(String key) {
+    Anchors anchors = ANCHOR_PROFILES[0];
+    for (Anchors candidate : ANCHOR_PROFILES) {
+      if (candidate.label.equals(anchorProfile)) anchors = candidate;
+    }
+    switch (key) {
+      case "vm": return anchors.viewModel;
+      case "build": return anchors.buildFolders;
+      case "folder": return anchors.folder;
+      case "friend": return anchors.friendFolder;
+      default: return null;
+    }
+  }
+
+  static String manualAnchorSummary() {
+    return manualAnchor("vm") + "." + manualAnchor("build")
+        + "/" + manualAnchor("folder") + "/" + manualAnchor("friend");
   }
 
   /** Broadcasts current hook status to the settings app (called on main-activity resume). */
@@ -111,14 +221,14 @@ final class NativeFolders {
   private static final Map<Integer, String> fakeTitles = new ConcurrentHashMap<>();
 
   private static Constructor<?> friendFolderCtor;
-  private static Field folderIdField; // w52.a.a short
-  private static Field folderTitleField; // w52.a.b int (titleResId)
-  private static Field folderDotField; // w52.a.c boolean
-  private static Field folderItemsField; // w52.a.d List
-  private static Field friendItemsField; // w52.a$b.e List
-  private static Field foldersFlowField; // t72.o1.X MutableStateFlow<List<ChatFolder>>
-  private static Field selectedFlowField; // t72.o1.y MutableStateFlow<Long>
-  private static Method buildFoldersMethod; // t72.o1.q7(List) ArrayList
+  private static Field folderIdField; // folder.a short
+  private static Field folderTitleField; // folder.b int (titleResId)
+  private static Field folderDotField; // folder.c boolean
+  private static Field folderItemsField; // folder.d List
+  private static Field friendItemsField; // friend.e List/ArrayList
+  private static Field foldersFlowField; // MutableStateFlow<List<ChatFolder>>
+  private static Field selectedFlowField; // MutableStateFlow<Long>
+  private static Method buildFoldersMethod; // (List) -> ArrayList
 
   private static WeakReference<Object> viewModelRef = new WeakReference<>(null);
   private static volatile List<?> lastItems;
@@ -188,6 +298,9 @@ final class NativeFolders {
     for (Method m : type.getMethods()) {
       if ("getValue".equals(m.getName()) && m.getParameterCount() == 0) getter = true;
       if ("setValue".equals(m.getName()) && m.getParameterCount() == 1) setter = true;
+      // Obfuscated MutableStateFlow impl: k(null, value) is the CAS-style write
+      // setFlowValue uses; accept it as the setter proof.
+      if ("k".equals(m.getName()) && m.getParameterCount() == 2) setter = true;
     }
     return getter && setter;
   }
@@ -196,16 +309,95 @@ final class NativeFolders {
 
   static void install(XposedModule module, ClassLoader classLoader) {
     if (hooksInstalled) return;
-    try {
-      Class<?> viewModel = Class.forName(VIEW_MODEL_CLASS, false, classLoader);
-      Class<?> folder = Class.forName(FOLDER_CLASS, false, classLoader);
-      Class<?> friendFolder = Class.forName(FRIEND_FOLDER_CLASS, false, classLoader);
+    moduleRef = module;
+    classLoaderRef = classLoader;
+    // 1.6.11: cached DexKit anchors first. Reading the cache is a small
+    // properties file; tryInstall shape-validates every name before hooking,
+    // so a stale cache from another LINE build simply fails validation and
+    // the manual profiles below take over. No scan runs here: cold scans are
+    // async (DexKitProbe) and never block LINE startup.
+    Anchors dexkit = DexKitProbe.cachedAnchors();
+    if (dexkit != null) {
+      try {
+        if (tryInstall(module, classLoader, dexkit)) {
+          anchorSource = "dexkit";
+          return;
+        }
+        Log.w(TAG, "NativeFolders: cached DexKit anchors failed shape validation");
+      } catch (Throwable t) {
+        Log.w(TAG, "NativeFolders: cached DexKit anchors unavailable", t);
+      }
+    }
+    StringBuilder failures = new StringBuilder();
+    for (Anchors anchors : ANCHOR_PROFILES) {
+      try {
+        if (tryInstall(module, classLoader, anchors)) {
+          anchorSource = "manual";
+          return;
+        }
+        failures.append(anchors.label).append(":shape ");
+      } catch (Throwable t) {
+        failures.append(anchors.label).append(':')
+            .append(t.getClass().getSimpleName()).append(' ');
+        Log.w(TAG, "NativeFolders anchors " + anchors.label + " unavailable", t);
+      }
+    }
+    anchorProfile = "none (" + failures.toString().trim() + ")";
+    anchorSource = "overlay";
+    status("folder-list", "FAILED no anchor profile matched; overlay fallback"
+        + " (DexKit async rescue pending)");
+    Log.w(TAG, "NativeFolders: no anchor profile matched, overlay fallback");
+  }
 
-      folderIdField = folder.getDeclaredField("a");
-      folderTitleField = folder.getDeclaredField("b");
-      folderDotField = folder.getDeclaredField("c");
-      folderItemsField = folder.getDeclaredField("d");
-      friendItemsField = friendFolder.getDeclaredField("e");
+  /**
+   * 1.6.11 late rescue: the async DexKit scan resolved validated anchors in a
+   * process where neither the cache nor a manual profile matched (e.g. first
+   * run on a new LINE build). Installs hooks now; until this lands the
+   * overlay strip carries categories, so startup is never blocked.
+   */
+  static boolean installDexKitRescue(Anchors anchors) {
+    if (hooksInstalled || anchors == null) return false;
+    XposedModule module = moduleRef;
+    ClassLoader classLoader = classLoaderRef;
+    if (module == null || classLoader == null) return false;
+    try {
+      if (tryInstall(module, classLoader, anchors)) {
+        anchorSource = "dexkit";
+        Log.i(TAG, "NativeFolders: DexKit rescue anchors installed");
+        return true;
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "NativeFolders: DexKit rescue install failed", t);
+    }
+    return false;
+  }
+
+  /**
+   * Manual profile whose core anchors match a DexKit resolution, or null.
+   * Used to merge click-guard anchors DexKit does not derive (1.6.11): when
+   * the names agree, the guards are known-good for this exact LINE build.
+   */
+  static Anchors manualProfileMatching(String viewModel, String folder) {
+    for (Anchors anchors : ANCHOR_PROFILES) {
+      if (anchors.viewModel.equals(viewModel) && anchors.folder.equals(folder)) {
+        return anchors;
+      }
+    }
+    return null;
+  }
+
+  /** Validates one profile fully before hooking anything; false = shape mismatch. */
+  private static boolean tryInstall(XposedModule module, ClassLoader classLoader,
+      Anchors anchors) throws Exception {
+      Class<?> viewModel = Class.forName(anchors.viewModel, false, classLoader);
+      Class<?> folder = Class.forName(anchors.folder, false, classLoader);
+      Class<?> friendFolder = Class.forName(anchors.friendFolder, false, classLoader);
+
+      folderIdField = folder.getDeclaredField(anchors.folderIdFieldName);
+      folderTitleField = folder.getDeclaredField(anchors.folderTitleFieldName);
+      folderDotField = folder.getDeclaredField(anchors.folderDotFieldName);
+      folderItemsField = folder.getDeclaredField(anchors.folderItemsFieldName);
+      friendItemsField = friendFolder.getDeclaredField(anchors.friendItemsFieldName);
       if (folderIdField.getType() != short.class
           || folderTitleField.getType() != int.class
           || folderDotField.getType() != boolean.class
@@ -216,9 +408,8 @@ final class NativeFolders {
           || Modifier.isStatic(folderItemsField.getModifiers())
           || Modifier.isStatic(friendItemsField.getModifiers())
           || !folder.isAssignableFrom(friendFolder)) {
-        status("folder-list q7", "FAILED folder model shape mismatch");
-        Log.w(TAG, "NativeFolders: folder model shape mismatch, overlay fallback");
-        return;
+        Log.w(TAG, "NativeFolders " + anchors.label + ": folder model shape mismatch");
+        return false;
       }
       for (Field f : new Field[] {
         folderIdField, folderTitleField, folderDotField, folderItemsField, friendItemsField
@@ -228,30 +419,27 @@ final class NativeFolders {
       friendFolderCtor = friendFolder.getDeclaredConstructor(ArrayList.class, boolean.class);
       friendFolderCtor.setAccessible(true);
 
-      buildFoldersMethod = viewModel.getDeclaredMethod("q7", List.class);
+      buildFoldersMethod = viewModel.getDeclaredMethod(anchors.buildFolders, List.class);
       if (!ArrayList.class.isAssignableFrom(buildFoldersMethod.getReturnType())) {
-        status("folder-list q7", "FAILED q7 shape mismatch");
-        Log.w(TAG, "NativeFolders: q7 shape mismatch, overlay fallback");
-        return;
+        Log.w(TAG, "NativeFolders " + anchors.label + ": build-folders shape mismatch");
+        return false;
       }
       buildFoldersMethod.setAccessible(true);
-      Method onSelected = viewModel.getDeclaredMethod("x7", Long.class);
+      Method onSelected = viewModel.getDeclaredMethod(anchors.onSelected, Long.class);
       String x7Return = onSelected.getReturnType().getName();
       if (!"void".equals(x7Return) && !x7Return.endsWith(".Unit")) {
-        status("folder-list q7", "FAILED x7 shape mismatch return=" + x7Return);
-        Log.w(TAG, "NativeFolders: x7 shape mismatch, overlay fallback");
-        return;
+        Log.w(TAG, "NativeFolders " + anchors.label + ": on-selected shape mismatch return=" + x7Return);
+        return false;
       }
       onSelected.setAccessible(true);
-      foldersFlowField = viewModel.getDeclaredField("X");
-      selectedFlowField = viewModel.getDeclaredField("y");
+      foldersFlowField = viewModel.getDeclaredField(anchors.foldersFlowField);
+      selectedFlowField = viewModel.getDeclaredField(anchors.selectedFlowField);
       if (!isStateFlowShape(foldersFlowField.getType())
           || !isStateFlowShape(selectedFlowField.getType())
           || Modifier.isStatic(foldersFlowField.getModifiers())
           || Modifier.isStatic(selectedFlowField.getModifiers())) {
-        status("folder-list q7", "FAILED flow field shape mismatch");
-        Log.w(TAG, "NativeFolders: flow shape mismatch, overlay fallback");
-        return;
+        Log.w(TAG, "NativeFolders " + anchors.label + ": flow field shape mismatch");
+        return false;
       }
       foldersFlowField.setAccessible(true);
       selectedFlowField.setAccessible(true);
@@ -271,7 +459,7 @@ final class NativeFolders {
         return result;
       });
 
-      status("folder-list q7", "installed");
+      status("folder-list", "installed (" + anchors.label + " " + anchors.viewModel + "." + anchors.buildFolders + ")");
       module.hook(onSelected).intercept(chain -> {
         Object arg = chain.getArg(0);
         long folderId = arg instanceof Number ? ((Number) arg).longValue() : -1L;
@@ -299,8 +487,8 @@ final class NativeFolders {
         }
       });
 
-      status("folder-select x7", "installed");
-      installClickGuards(module, classLoader);
+      status("folder-select", "installed (" + anchors.viewModel + "." + anchors.onSelected + ")");
+      installClickGuards(module, classLoader, anchors);
 
       Method getString = Resources.class.getDeclaredMethod("getString", int.class);
       module.hook(getString).intercept(chain -> {
@@ -321,12 +509,10 @@ final class NativeFolders {
 
       status("title-resources", "installed");
       hooksInstalled = true;
+      anchorProfile = anchors.label;
       rebuildFakeTitles();
-      Log.i(TAG, "NativeFolders hooks installed (LINE folder model matched)");
-    } catch (Throwable t) {
-      status("folder-list q7", "FAILED " + t.getClass().getSimpleName());
-      Log.w(TAG, "NativeFolders install failed, overlay fallback", t);
-    }
+      Log.i(TAG, "NativeFolders hooks installed (LINE " + anchors.label + " anchors matched)");
+      return true;
   }
 
   // ---- click-path guards + interception (0.5.2/0.5.3/0.5.4 crash fix) ---------------------------
@@ -354,11 +540,26 @@ final class NativeFolders {
     return folderId > 9004;
   }
 
-  private static void installClickGuards(XposedModule module, ClassLoader classLoader) {
+  private static void installClickGuards(XposedModule module, ClassLoader classLoader,
+      Anchors anchors) {
+    // 1.6.11: DexKit core-only anchors (new LINE build, no manual profile to
+    // merge guards from) carry null guard names. Skip cleanly with an honest
+    // status instead of FAILED noise; health lights surface the degradation.
+    if (anchors.labelMapper == null && anchors.clickAnalytics == null
+        && anchors.utsFacade == null && anchors.pageViewModel == null) {
+      status("analytics-label", "skipped (dexkit core-only, no guard anchors)");
+      status("click-analytics", "skipped (dexkit core-only, no guard anchors)");
+      status("uts-folder", "skipped (dexkit core-only, no guard anchors)");
+      status("uts-click", "skipped (dexkit core-only, no guard anchors)");
+      status("click-intercept", "skipped (dexkit core-only, no guard anchors)");
+      status("longpress-intercept", "skipped (dexkit core-only, no guard anchors)");
+      Log.w(TAG, "NativeFolders: click guards skipped, DexKit core-only anchors");
+      return;
+    }
     // Primary: folder-id -> analytics label mapping.
     try {
-      Class<?> mapper = Class.forName("i62.a", false, classLoader);
-      Method label = mapper.getDeclaredMethod("c", long.class);
+      Class<?> mapper = Class.forName(anchors.labelMapper, false, classLoader);
+      Method label = mapper.getDeclaredMethod(anchors.labelMethod, long.class);
       if (label.getReturnType() == String.class) {
         label.setAccessible(true);
         module.hook(label).intercept(chain -> {
@@ -369,23 +570,23 @@ final class NativeFolders {
           }
           return chain.proceed();
         });
-        status("analytics-label i62.a.c", "installed");
+        status("analytics-label", "installed (" + anchors.labelMapper + "." + anchors.labelMethod + ")");
         Log.i(TAG, "NativeFolders analytics folder-label guard installed");
       } else {
-        status("analytics-label i62.a.c", "FAILED shape mismatch return="
+        status("analytics-label", "FAILED shape mismatch return="
             + label.getReturnType().getName());
-        Log.w(TAG, "NativeFolders i62.a.c shape mismatch, relying on click intercept");
+        Log.w(TAG, "NativeFolders label mapper shape mismatch, relying on click intercept");
       }
     } catch (Throwable t) {
-      status("analytics-label i62.a.c", "FAILED " + t.getClass().getSimpleName());
+      status("analytics-label", "FAILED " + t.getClass().getSimpleName());
       Log.w(TAG, "NativeFolders analytics guard unavailable, relying on click intercept", t);
     }
 
     // Secondary: click analytics entry point, remap custom id to All before it can throw.
     try {
-      Class<?> analytics = Class.forName("l62.a", false, classLoader);
+      Class<?> analytics = Class.forName(anchors.clickAnalytics, false, classLoader);
       Method clickAnalytics =
-          analytics.getDeclaredMethod("a", long.class, boolean.class, boolean.class);
+          analytics.getDeclaredMethod(anchors.clickAnalyticsMethod, long.class, boolean.class, boolean.class);
       clickAnalytics.setAccessible(true);
       module.hook(clickAnalytics).intercept(chain -> {
         Object arg = chain.getArg(0);
@@ -395,13 +596,13 @@ final class NativeFolders {
         }
         return chain.proceed();
       });
-      status("click-analytics l62.a.a", "installed");
+      status("click-analytics", "installed (" + anchors.clickAnalytics + "." + anchors.clickAnalyticsMethod + ")");
     } catch (Throwable t) {
-      status("click-analytics l62.a.a", "FAILED " + t.getClass().getSimpleName());
+      status("click-analytics", "FAILED " + t.getClass().getSimpleName());
       Log.w(TAG, "NativeFolders click-analytics guard unavailable", t);
     }
 
-    installUtsFolderGuard(module, classLoader);
+    installUtsFolderGuard(module, classLoader, anchors);
 
     // Tertiary (0.5.3): FULL interception of chat tap / long-press in custom folders.
     // 0.5.2's analytics guards did not stop the crash, so the failure is downstream/async
@@ -411,16 +612,16 @@ final class NativeFolders {
     // open the chat through the proven 0.4.1 ChatHistoryRequest launch. Native folders
     // keep the untouched original path. Field b is the page folderId (t72.c1, 26.19.2).
     try {
-      Class<?> pageViewModel = Class.forName("t72.c1", false, classLoader);
-      Class<?> itemClass = Class.forName("u52.l", false, classLoader);
-      Class<?> stateClass = Class.forName("w22.a", false, classLoader);
-      Field pageFolderId = pageViewModel.getDeclaredField("b");
+      Class<?> pageViewModel = Class.forName(anchors.pageViewModel, false, classLoader);
+      Class<?> itemClass = Class.forName(anchors.itemClass, false, classLoader);
+      Class<?> stateClass = Class.forName(anchors.stateClass, false, classLoader);
+      Field pageFolderId = pageViewModel.getDeclaredField(anchors.pageFolderIdField);
       if (pageFolderId.getType() != long.class) {
-        throw new NoSuchFieldException("t72.c1.b is " + pageFolderId.getType().getName());
+        throw new NoSuchFieldException(anchors.pageViewModel + "." + anchors.pageFolderIdField + " is " + pageFolderId.getType().getName());
       }
       pageFolderId.setAccessible(true);
 
-      Method onItemClick = pageViewModel.getDeclaredMethod("q7", itemClass, stateClass);
+      Method onItemClick = pageViewModel.getDeclaredMethod(anchors.pageClick, itemClass, stateClass);
       onItemClick.setAccessible(true);
       module.hook(onItemClick).intercept(chain -> {
         long folderId = pageFolderId.getLong(chain.getThisObject());
@@ -433,9 +634,9 @@ final class NativeFolders {
         }
         return null; // Skip LINE's click handler entirely for custom folders.
       });
-      status("click-intercept t72.c1.q7", "installed");
+      status("click-intercept", "installed (" + anchors.pageViewModel + "." + anchors.pageClick + ")");
 
-      Method onItemLongPress = pageViewModel.getDeclaredMethod("c5", itemClass);
+      Method onItemLongPress = pageViewModel.getDeclaredMethod(anchors.pageLongPress, itemClass);
       onItemLongPress.setAccessible(true);
       module.hook(onItemLongPress).intercept(chain -> {
         long folderId = pageFolderId.getLong(chain.getThisObject());
@@ -448,11 +649,11 @@ final class NativeFolders {
         mainHandler.post(() -> ChatFolders.showCustomChatMenu(chatId));
         return null;
       });
-      status("longpress-intercept t72.c1.c5", "installed");
+      status("longpress-intercept", "installed (" + anchors.pageViewModel + "." + anchors.pageLongPress + ")");
       Log.i(TAG, "NativeFolders click/long-press interception installed");
     } catch (Throwable t) {
-      status("click-intercept t72.c1.q7", "FAILED " + t.getClass().getSimpleName());
-      status("longpress-intercept t72.c1.c5", "FAILED " + t.getClass().getSimpleName());
+      status("click-intercept", "FAILED " + t.getClass().getSimpleName());
+      status("longpress-intercept", "FAILED " + t.getClass().getSimpleName());
       Log.w(TAG, "NativeFolders click interception unavailable", t);
     }
   }
@@ -466,13 +667,14 @@ final class NativeFolders {
    * and reports custom folders as "all". Belt-and-braces wrappers on the click/long-press
    * analytics entry points swallow any residual NoSuchElementException.
    */
-  private static void installUtsFolderGuard(XposedModule module, ClassLoader classLoader) {
+  private static void installUtsFolderGuard(XposedModule module, ClassLoader classLoader,
+      Anchors anchors) {
     try {
-      Class<?> facade = Class.forName("s81.q2", false, classLoader);
+      Class<?> facade = Class.forName(anchors.utsFacade, false, classLoader);
       Method currentFolder = facade.getDeclaredMethod("o");
       Class<?> folderEnum = currentFolder.getReturnType();
-      if (!"s81.q2$b".equals(folderEnum.getName())) {
-        throw new NoSuchMethodException("s81.q2.o returns " + folderEnum.getName());
+      if (!anchors.utsFolderEnum.equals(folderEnum.getName())) {
+        throw new NoSuchMethodException(anchors.utsFacade + ".o returns " + folderEnum.getName());
       }
       currentFolder.setAccessible(true);
       Field allField = folderEnum.getDeclaredField("ALL");
@@ -489,10 +691,10 @@ final class NativeFolders {
           throw t;
         }
       });
-      status("uts-folder s81.q2.o", "installed");
+      status("uts-folder", "installed (" + anchors.utsFacade + ".o)");
       Log.i(TAG, "NativeFolders UTS folder guard installed");
     } catch (Throwable t) {
-      status("uts-folder s81.q2.o", "FAILED " + t.getClass().getSimpleName());
+      status("uts-folder", "FAILED " + t.getClass().getSimpleName());
       Log.w(TAG, "NativeFolders UTS folder guard unavailable", t);
     }
 
@@ -501,10 +703,10 @@ final class NativeFolders {
     // h(unread, birthday, roomType, labsOn, index) = sendLongClickChat.
     // Analytics only — swallowing NoSuchElementException here cannot affect navigation.
     try {
-      Class<?> facade = Class.forName("s81.q2", false, classLoader);
-      Class<?> roomType = Class.forName("s81.m2", false, classLoader);
+      Class<?> facade = Class.forName(anchors.utsFacade, false, classLoader);
+      Class<?> roomType = Class.forName(anchors.utsRoomType, false, classLoader);
       Method sendClick = facade.getDeclaredMethod(
-          "c", boolean.class, boolean.class, roomType, boolean.class);
+          anchors.utsClick, boolean.class, boolean.class, roomType, boolean.class);
       sendClick.setAccessible(true);
       module.hook(sendClick).intercept(chain -> {
         try {
@@ -515,7 +717,7 @@ final class NativeFolders {
         }
       });
       Method sendLongClick = facade.getDeclaredMethod(
-          "h", boolean.class, boolean.class, roomType, boolean.class, int.class);
+          anchors.utsLongClick, boolean.class, boolean.class, roomType, boolean.class, int.class);
       sendLongClick.setAccessible(true);
       module.hook(sendLongClick).intercept(chain -> {
         try {
@@ -525,9 +727,9 @@ final class NativeFolders {
           throw t;
         }
       });
-      status("uts-click s81.q2.c/h", "installed");
+      status("uts-click", "installed (" + anchors.utsFacade + "." + anchors.utsClick + "/" + anchors.utsLongClick + ")");
     } catch (Throwable t) {
-      status("uts-click s81.q2.c/h", "FAILED " + t.getClass().getSimpleName());
+      status("uts-click", "FAILED " + t.getClass().getSimpleName());
       Log.w(TAG, "NativeFolders UTS click analytics guard unavailable", t);
     }
   }
@@ -743,7 +945,7 @@ final class NativeFolders {
 
   /**
    * Rebuilds native folders after a category edit so chips/list update without waiting for
-   * LINE's next chat-list emission. Runs the same q7 builder (our hook appends fresh custom
+   * LINE's next chat-list emission. Runs the same folder builder (our hook appends fresh custom
    * folders) and pushes the result into the folders StateFlow.
    */
   static void refresh() {
@@ -776,7 +978,7 @@ final class NativeFolders {
     }, "sakura-native-folders").start();
   }
 
-  /** MutableStateFlow value write, obfuscated: k(null, value) in LINE 26.19.2. */
+  /** MutableStateFlow value write, obfuscated: k(null, value) in LINE 26.19.2/26.20.0. */
   private static void setFlowValue(Object flow, Object value) throws Exception {
     if (flow == null) return;
     try {

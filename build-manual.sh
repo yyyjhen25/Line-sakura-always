@@ -22,11 +22,25 @@ curl -fsSL -o "$BUILD/api/api-102.0.0.aar" \
   https://repo1.maven.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar
 unzip -q -o "$BUILD/api/api-102.0.0.aar" -d "$BUILD/api/aar"
 
+# DexKit 2.3.1 probe (1.6.8): runtime dependency, bundled into the dex plus
+# lib/<abi>/libdexkit.so. DexKit is Apache-2.0 (core LGPL-3.0); flatbuffers
+# and kotlin-stdlib are its runtime deps. libdexkit.so only needs system libs
+# (no libc++_shared), so the dev.rikka cxx AAR is not bundled.
+DEXKIT_VERSION="2.3.1"
+curl -fsSL -o "$BUILD/api/dexkit-$DEXKIT_VERSION.aar" \
+  "https://repo1.maven.org/maven2/org/luckypray/dexkit/$DEXKIT_VERSION/dexkit-$DEXKIT_VERSION.aar"
+unzip -q -o "$BUILD/api/dexkit-$DEXKIT_VERSION.aar" -d "$BUILD/api/dexkit"
+curl -fsSL -o "$BUILD/api/flatbuffers-java-23.5.26.jar" \
+  https://repo1.maven.org/maven2/com/google/flatbuffers/flatbuffers-java/23.5.26/flatbuffers-java-23.5.26.jar
+curl -fsSL -o "$BUILD/api/kotlin-stdlib-1.9.24.jar" \
+  https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.24/kotlin-stdlib-1.9.24.jar
+DEXKIT_CP="$BUILD/api/dexkit/classes.jar:$BUILD/api/flatbuffers-java-23.5.26.jar:$BUILD/api/kotlin-stdlib-1.9.24.jar"
+
 mapfile -t SOURCES < <(find "$ROOT/app/src/main/java" -name '*.java' | sort)
 "$JAVA_HOME/bin/javac" \
   -encoding UTF-8 \
   -source 17 -target 17 \
-  -cp "$ANDROID_JAR:$BUILD/api/aar/classes.jar" \
+  -cp "$ANDROID_JAR:$BUILD/api/aar/classes.jar:$DEXKIT_CP" \
   -d "$BUILD/classes" \
   "${SOURCES[@]}"
 
@@ -35,7 +49,11 @@ mapfile -t CLASSES < <(find "$BUILD/classes" -name '*.class' | sort)
   --lib "$ANDROID_JAR" \
   --min-api 26 \
   --output "$BUILD/dex" \
-  "${CLASSES[@]}"
+  "${CLASSES[@]}" \
+  "$BUILD/api/dexkit/classes.jar" \
+  "$BUILD/api/flatbuffers-java-23.5.26.jar" \
+  "$BUILD/api/kotlin-stdlib-1.9.24.jar"
+ls -lh "$BUILD/dex"
 
 sed 's/<manifest /<manifest package="tw.yuzhen.sakuraalways" /' \
   "$ROOT/app/src/main/AndroidManifest.xml" > "$BUILD/AndroidManifest.xml"
@@ -54,19 +72,30 @@ sed 's/<manifest /<manifest package="tw.yuzhen.sakuraalways" /' \
   --version-name "$VERSION_NAME" \
   -o "$BUILD/unsigned.apk"
 
-python3 - "$BUILD/unsigned.apk" "$BUILD/dex/classes.dex" "$ROOT/app/src/main/resources" <<'PY'
+python3 - "$BUILD/unsigned.apk" "$BUILD/dex" "$ROOT/app/src/main/resources" \
+  "$BUILD/api/dexkit/jni" <<'PY'
 import pathlib
 import sys
 import zipfile
 
 apk = pathlib.Path(sys.argv[1])
-dex = pathlib.Path(sys.argv[2])
+dex_dir = pathlib.Path(sys.argv[2])
 resources = pathlib.Path(sys.argv[3])
+jni_dir = pathlib.Path(sys.argv[4])
 with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as z:
-    z.write(dex, "classes.dex")
+    # All dex files (DexKit + kotlin-stdlib may push past one dex).
+    for dex in sorted(dex_dir.glob("classes*.dex")):
+        z.write(dex, dex.name)
     for path in sorted(resources.rglob("*")):
         if path.is_file():
             z.write(path, path.relative_to(resources).as_posix())
+    # Native libs stored uncompressed so zipalign -p can page-align them and
+    # Android/NPatch can load them straight from the APK if supported.
+    for abi in ("arm64-v8a", "armeabi-v7a"):
+        so = jni_dir / abi / "libdexkit.so"
+        if so.is_file():
+            z.write(so, f"lib/{abi}/libdexkit.so",
+                    compress_type=zipfile.ZIP_STORED)
 PY
 
 "$BUILD_TOOLS/zipalign" -p -f 4 "$BUILD/unsigned.apk" "$BUILD/aligned.apk"

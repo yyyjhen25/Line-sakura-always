@@ -37,6 +37,11 @@ public final class SakuraModule extends XposedModule {
   private WeakReference<Activity> currentMainActivity = new WeakReference<>(null);
   private WeakReference<SakuraView> currentOverlay = new WeakReference<>(null);
   private volatile EffectSettings currentSettings;
+  private static volatile EffectSettings lastKnownSettings;
+
+  static EffectSettings lastKnownSettings() {
+    return lastKnownSettings;
+  }
   // Rate limits for unauthenticated request broadcasts (see below).
   private long lastChatListRequestAt;
   private long lastProbeRequestAt;
@@ -95,7 +100,8 @@ public final class SakuraModule extends XposedModule {
           settings = keepNewerCategories(context, settings);
           settings.saveCached(context);
           currentSettings = settings;
-          Log.i(TAG, "Settings received: " + settings.effect);
+          lastKnownSettings = settings;
+          Log.i(TAG, "Settings received: " + settings.effectiveEffect());
           EffectSettings applied = settings;
           Activity activity = currentChatActivity.get();
           if (activity != null && !activity.isFinishing()) {
@@ -150,6 +156,10 @@ public final class SakuraModule extends XposedModule {
                   PerfGuard.onResume(activity);
                   SettingsInject.onActivityResume(activity);
                   NativeFolders.reportStatus(activity);
+                  // DexKit anchor resolution (1.6.8 probe, 1.6.11 takeover):
+                  // once per process, delayed background thread, catch-all
+                  // inside; never blocks startup.
+                  DexKitProbe.maybeRun(activity);
                   if (isExcludedPreview(activity)) {
                     // 1.6.2: long-press preview / chat sub-screens are
                     // hands-off: no falling overlay, no category strip,
@@ -160,6 +170,7 @@ public final class SakuraModule extends XposedModule {
                     currentChatActivity = new WeakReference<>(activity);
                     EffectSettings settings = loadSettings(activity);
                     currentSettings = settings;
+          lastKnownSettings = settings;
                     applyChatOverlay(activity, settings);
                   } else {
                     // Attach to every non-chat-room activity; ChatFolders itself decides
@@ -169,6 +180,7 @@ public final class SakuraModule extends XposedModule {
                     currentMainActivity = new WeakReference<>(activity);
                     EffectSettings settings = loadSettings(activity);
                     currentSettings = settings;
+          lastKnownSettings = settings;
                     ChatFolders.setPageListener((act, page) -> {
                       EffectSettings current = currentSettings;
                       if (current != null && currentMainActivity.get() == act) {
@@ -422,7 +434,7 @@ public final class SakuraModule extends XposedModule {
       overlay.start();
       currentOverlay = new WeakReference<>(overlay);
       PerfDiag.setOverlayActive(true);
-      Log.i(TAG, "Overlay attached: " + settings.effect);
+      Log.i(TAG, "Overlay attached: " + settings.effectiveEffect());
     } catch (Throwable t) {
       Log.e(TAG, "Failed to attach overlay", t);
     }
